@@ -12,7 +12,8 @@ import io
 import base64
 import tempfile
 import os
-
+import re as _re_tts
+import re
 # ARIA's voice — en-US-AriaNeural fits the personality perfectly
 ARIA_VOICE = "en-US-JennyNeural"
 ARIA_VOICE_RATE = "+5%"    # Slightly faster
@@ -35,43 +36,84 @@ def load_voice_settings() -> dict:
     except Exception:
         pass
     return DEFAULT_VOICE_SETTINGS.copy()
+
+
 async def text_to_speech_base64(text: str, voice_override: dict = None) -> str:
-    """
-    Convert text to speech using Edge TTS.
-    Returns base64-encoded MP3 for sending over WebSocket to browser.
-    """
     try:
         vs = voice_override or load_voice_settings()
+        if not vs or "voice_id" not in vs:
+            return ""
+
         clean_text = text.strip()
+
+        # Strip ARIA prefix
         if clean_text.lower().startswith("aria:"):
             clean_text = clean_text[5:].strip()
-        clean_text = clean_text.replace("*","").replace("#","").replace("`","").replace("_","")
-        if not clean_text.strip():
+
+        # Normalize unicode punctuation
+        clean_text = (
+            clean_text
+            .replace('\u2019', "'")
+            .replace('\u2018', "'")
+            .replace('\u201c', '"')
+            .replace('\u201d', '"')
+            .replace('\u2013', '-')
+            .replace('\u2014', '-')
+            .replace('\u2026', '...')
+        )
+
+        # Remove markdown chars
+        clean_text = re.sub(r'[*#`_]', '', clean_text)
+
+        # Remove stage/action text
+        clean_text = re.sub(r'\[.*?\]', '', clean_text)
+        clean_text = re.sub(r'\(.*?\)', '', clean_text)
+
+        # Normalize whitespace
+        clean_text = re.sub(r'\s+', ' ', clean_text).strip()
+
+        # Hard guards
+        stripped = clean_text.strip(" .,!?;:-–—()[]{}\"'\n\t")
+
+        if not stripped or len(stripped) < 3:
             return ""
+
+        if not any(c.isalpha() for c in stripped):
+            return ""
+
+        words = [w for w in stripped.split() if any(c.isalpha() for c in w)]
+        if not words:
+            return ""
+
+        # Edge TTS limit
+        if len(clean_text) > 500:
+            clean_text = clean_text[:500].rsplit(".", 1)[0]
+
         communicate = edge_tts.Communicate(
             clean_text,
             vs["voice_id"],
             rate=vs["voice_rate"],
             pitch=vs["voice_pitch"],
-            volume=vs.get("voice_volume", "+0%")
+            volume=vs.get("voice_volume", "+0%"),
         )
+
         audio_buffer = io.BytesIO()
+
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
                 audio_buffer.write(chunk["data"])
 
-        audio_buffer.seek(0)
-        audio_bytes = audio_buffer.read()
+        audio_bytes = audio_buffer.getvalue()
 
         if not audio_bytes:
+            print(f"[Voice] Empty audio for: {clean_text[:40]}")
             return ""
 
         return base64.b64encode(audio_bytes).decode("utf-8")
 
     except Exception as e:
-        print(f"[Voice] TTS error: {e}")
+        print(f"[Voice] TTS error on '{text[:40]}': {e}")
         return ""
-
 
 async def text_to_speech_file(text: str, output_path: str) -> bool:
     """Save TTS to a file (used by CLI)."""

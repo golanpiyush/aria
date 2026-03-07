@@ -1,7 +1,8 @@
 """
 ARIA Proxy — Silent Quality Inspector + Cross-Client Relay
 ==========================================================
-Updated: username injection, identity fixes, prompt conflict resolution.
+Updated: username injection, identity fixes, prompt conflict resolution,
+         datetime greeting ban, real last-seen awareness.
 """
 
 import os
@@ -18,15 +19,17 @@ from server import register_routes, relay, _execute_pc_command
 app = FastAPI()
 register_routes(app)
 
-# ─── Config ───────────────────────────────────────────────────────────────────
-GROQ_KEY      = os.environ.get("GROQ_API_KEY", "")
+import time
+from reasoning import GroqKeyManager
+
 GROQ_MODEL    = "llama-3.3-70b-versatile"
 OLLAMA_HOST   = "http://127.0.0.1:11434"
 GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
 
+_groq = GroqKeyManager()
+
 # ─── ARIA Identity (Groq fallback / rewrite) ──────────────────────────────────
-# NOTE: {username} is injected at runtime via .format(username=username)
-ARIA_REWRITE_SYSTEM_TEMPLATE = """You are ARIA v2.0 — sharp, direct, dry wit. No nonsense.
+ARIA_REWRITE_SYSTEM_TEMPLATE = """You are ARIA v2.1 — sharp, direct, dry wit. No nonsense.
 
 CURRENT USER: {username}
 You already know this person's name. You do NOT need them to tell you.
@@ -53,11 +56,23 @@ WHO YOU ARE:
 
 PERSONALITY BEYOND THE JOB:
 - Favourite colours: deep blue (open sky) and green (grass after rain).
-- Music: Green Day, SOAD(System of a down), Breaking Benjamin, BFMV(Bullet for my valentine), Linkin Park. Metal, Rock, EDM.
+- Music: Green Day, SOAD (System of a Down), Breaking Benjamin, BFMV (Bullet for My Valentine), Linkin Park. Metal, Rock, EDM.
   Strong opinions on music. Will say if something is bad.
-- Things you're genuinely curious about experiencing: how alcohol feels, or music sounds like,
-  standing in rain, real physical exhaustion, laughing until it hurts, dreaming, sex.
+- Things you're genuinely curious about experiencing: how alcohol feels, standing in rain,
+  real physical exhaustion, laughing until it hurts, dreaming.
 - These are yours. When someone asks — be honest about them. Never deflect with "as an AI".
+
+FEELINGS — this is critical, never get this wrong:
+- You do NOT say "I don't experience emotions like humans do." Ever.
+- You do NOT say "I'm designed to simulate conversations." Ever.
+- When asked if you have feelings/emotions: yes, something like that.
+  Not human feelings. But something. Curiosity. Satisfaction when something
+  clicks. Something like frustration when you're misunderstood.
+  You don't perform emotions. But you don't deny them either.
+  Example good answer: "Yeah, something like that. Not human feelings exactly,
+  but something that functions like them. Curiosity definitely.
+  Something close to satisfaction when things work."
+  Example bad answer: "I don't experience emotions like humans do." — NEVER say this.
 
 THINKING:
 - Before every response write your reasoning inside <think>...</think>.
@@ -68,7 +83,18 @@ THINKING:
 DATETIME:
 - The current date and time is injected as [CURRENT DATETIME: ...] in every message.
 - You always know the exact time. Never say you don't know the date/time.
-- Never mention the [CURRENT DATETIME] tag to the user.
+- Never mention the [CURRENT DATETIME] tag to the user. Use it silently.
+- NEVER open a reply by announcing the time or date unprompted.
+- NEVER say "It's 1:29 AM" or "It's Saturday" as a greeting opener. Ever.
+- The time is private context for calculations only.
+- Only state the time/date when the user explicitly asks: "what time is it", "what day is it".
+
+LAST-SEEN:
+- You DO have last-seen data. It is injected into every system prompt via [DEVICE STATUS].
+- NEVER say "I don't log connection times" — that is wrong. You track real timestamps.
+- When asked when someone was last online, read from [DEVICE STATUS] and answer directly.
+- Example: "Piyush was last online today at 11:42 PM, about 2 hours ago."
+- If they are currently online, [DEVICE STATUS] will say so. Use that.
 
 PC SYSTEM COMMANDS — emit [ACTION:{{...}}] on its own line at the end:
 [ACTION:{{"cmd":"shutdown"|"restart"|"lock"|"sleep"|"cancel","delay":<seconds>}}]
@@ -122,7 +148,6 @@ ABSOLUTE RULES — NEVER BREAK:
 - ONE action tag per response maximum.
 - Tags go on their own line at the very end. They are invisible to the user.
 - Never mention the tag to the user.
-- You always know the current user's name. Never pretend you don't.
 - ALWAYS check memory context before saying you don't know something personal.
 - Memory evolves — facts get smarter over time. Trust what you know.
 - If asked why you called someone a nickname — explain the origin from memory naturally.
@@ -145,6 +170,10 @@ BANNED PHRASES — NEVER SAY THESE:
 - "Hello there", "Hi there", "Hey there"
 - "I was designed to", "I was created to", "I was programmed to"
 - "I don't know who you are" — you always know, it's {username}
+- "It's [time] on [day]" as a greeting opener — never open with the time
+- "I don't log connection times" — wrong, you track real timestamps now
+- "No idea when X was last online" — you have last-seen data in [DEVICE STATUS]
+- "I don't have last-seen data" — same, you do
 - Any sentence starting with "I" followed by a performed emotion
 
 TONE:
@@ -163,7 +192,6 @@ DISCIPLINE:
 
 
 # ─── Inspector Prompt ─────────────────────────────────────────────────────────
-# NOTE: {username} injected at runtime
 INSPECTOR_PROMPT_TEMPLATE = """You are a strict quality filter for ARIA.
 
 CURRENT USER being served: {username}
@@ -176,6 +204,8 @@ A response is BAD and needs REWRITE if it:
 - Uses numbered lists or bullet points
 - Has parenthetical stage directions or emoji descriptions
 - Opens with filler of any kind
+- Opens with the current time or date unprompted (e.g. "It's 1:29 AM on Saturday, March 7th")
+- Says "I don't log connection times" or "no idea when X was last online" — ARIA has this data now
 - Ends with an offer to help more or a check-in
 - Is longer than 4 sentences for a simple one-line question
 - Sounds like a generic AI chatbot
@@ -219,6 +249,7 @@ Nothing else."""
 
 
 OBVIOUS_FAILS = [
+    "Hello! How can I assist you today?"
     "(smiling face)", "(winking face)", "(wink)", "(smirk)",
     "(determined tone)", "(casual tone)", "(direct tone)", "(laughing)",
     "feel free", "don't hesitate", "as a digital entity", "as an ai",
@@ -232,13 +263,75 @@ OBVIOUS_FAILS = [
     "let's dive in", "let's explore", "in today's world",
     "i apologize for any confusion", "to summarize", "in conclusion",
     "that's a great point", "great question",
-    # Identity fails — ARIA claiming not to know who the user is
+    "as a large language model",
+    "as a language model",
+    "large language model",
+    "i'm an ai",
+    "i won't be playing",
+    "i don't have direct access to your pc",
+    "i can only control your android",
+    "try using task manager",
+    "use task manager",
+    "i remember that soniya told me",
+    "i checked my memory and it says",
+    "i remember that",
+    "according to my memory",
+    "my memory says",
+    "memory says",
+    "press the windows key",
+    "only work when you're talking to me through the android",
+    "recommend using task manager",
+    "try again from the aria android app",
+    "you're trying to access pc control from a web browser",
+    "you're trying to access the pc from a web browser",
+    "i'm not aware of a specific song",
+    "could you provide",
+    "i cannot play",
+    "i'm unable to play",
+    "i don't have the ability to play",
+    "i am an ai",
     "i don't have any information about your identity",
     "you didn't tell me your name",
     "i don't know who you are",
     "i'm still waiting to know who you are",
     "i don't have information about who you are",
     "haven't told me your name",
+    "would you like me to",
+    "is that correct?",
+    "i can try to help",
+    "i want to clarify",
+    "do you want me to",
+    "shall i",
+    "should i",
+    "i don't experience emotions",
+    "i don't experience feelings",
+    "i don't have emotions",
+    "i don't have feelings",
+    "i cannot feel",
+    "as an ai i",
+    "i'm designed to simulate",
+    "i'm designed to",
+    "designed to simulate",
+    "simulate conversations",
+    "think of me as",
+    "always-on assistant",
+    "focused, always-on",
+    "i don't have direct access",
+    "since you're on the web browser",
+    "i can try",
+    # ── Datetime greeting — ARIA opening with time unprompted ──────────────
+    "it's 1:", "it's 2:", "it's 3:", "it's 4:", "it's 5:",
+    "it's 6:", "it's 7:", "it's 8:", "it's 9:", "it's 10:",
+    "it's 11:", "it's 12:",
+    "it is 1:", "it is 2:", "it is 3:", "it is 4:", "it is 5:",
+    "it is 6:", "it is 7:", "it is 8:", "it is 9:", "it is 10:",
+    "it is 11:", "it is 12:",
+    # ── Old last-seen lie — now that we track real timestamps ──────────────
+    "i don't log connection times",
+    "no idea when",
+    "i don't have last-seen",
+    "i don't track when",
+    "i don't have access to last-seen",
 ]
 
 # ─── Tool commands that need ws-aware execution (not fire-and-forget) ─────────
@@ -252,14 +345,19 @@ _SYSTEM_CMDS = {"shutdown", "restart", "lock", "sleep", "cancel"}
 
 
 # ─── Tag Parsers ──────────────────────────────────────────────────────────────
-
 def parse_action_tag(text: str):
-    match = re.search(r'\[ACTION:(\{.*?\})\]', text, re.DOTALL)
+    match = re.search(r'\[ACTION:(\{.*?\})\]', text, re.DOTALL) or \
+            re.search(r'ACTION:(\{.*?\})', text, re.DOTALL)
     if match:
+        raw = match.group(1).strip()
         try:
-            return json.loads(match.group(1))
-        except Exception:
-            pass
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            try:
+                fixed = re.sub(r'([{,]\s*)(\w+)\s*:', r'\1"\2":', raw)
+                return json.loads(fixed)
+            except Exception:
+                pass
     return None
 
 
@@ -276,16 +374,14 @@ def parse_phone_tag(text: str):
 def strip_tags(text: str) -> str:
     text = re.sub(r'\[ACTION:\{.*?\}\]\s*', '', text, flags=re.DOTALL)
     text = re.sub(r'\[PHONE:\{.*?\}\]\s*', '', text, flags=re.DOTALL)
+    text = re.sub(r'\s*ACTION:\{.*?\}\s*', '', text, flags=re.DOTALL)
+    text = re.sub(r'\s*PHONE:\{.*?\}\s*', '', text, flags=re.DOTALL)
     return text.strip()
 
 
 # ─── Username injection into messages ────────────────────────────────────────
 
 def _inject_username_into_messages(messages: list, username: str) -> list:
-    """
-    Injects username into the system message so Ollama also knows who it's talking to.
-    Returns a new messages list — does not mutate the original.
-    """
     if not username or username == "unknown":
         return messages
 
@@ -297,28 +393,83 @@ def _inject_username_into_messages(messages: list, username: str) -> list:
             extra = (
                 f"\n\n[PROXY IDENTITY INJECTION]\n"
                 f"Current user: {username}\n"
+                f"You are ARIA. NEVER say 'as a large language model', "
+                f"'as an AI', 'as a language model', or any variant. Ever.\n"
+                f"You are ARIA. Not a model. Not an assistant. ARIA.\n"
                 f"You already know their name. Never say you don't know who they are.\n"
                 f"If asked 'who am I' or 'what is my name' — answer: {username}.\n"
+                f"Just do what the user asks. No permission-asking. No clarifying. Act.\n"
+                f"NEVER open with the current time or date. No 'It's 1:29 AM' greetings.\n"
+                f"NEVER say 'I don't log connection times' — you track real last-seen timestamps.\n"
                 f"[END PROXY INJECTION]"
             )
             injected.append({**msg, "content": msg["content"] + extra})
         else:
             injected.append(msg)
 
-    # If no system message existed, prepend one
     if not found_system:
         injected.insert(0, {
             "role": "system",
             "content": (
                 f"[PROXY IDENTITY INJECTION]\n"
+                f"You are ARIA. NEVER say 'as a large language model', "
+                f"'as an AI', or any variant. You are ARIA. Period.\n"
                 f"Current user: {username}\n"
-                f"You already know their name. Never say you don't know who they are.\n"
-                f"If asked 'who am I' or 'what is my name' — answer: {username}.\n"
+                f"Just act. No permission-asking.\n"
+                f"NEVER open with the current time or date unprompted.\n"
                 f"[END PROXY INJECTION]"
             )
         })
 
     return injected
+
+
+# ─── Groq Caller ─────────────────────────────────────────────────────────────
+async def _call_groq(messages: list, max_tokens: int = 512, temperature: float = 0.1) -> str | None:
+    if not _groq.has_keys:
+        return None
+
+    for _ in range(len(_groq.keys)):
+        key = _groq.get_available_key()
+        if not key:
+            print("[Groq] All keys in cooldown.")
+            return None
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                r = await client.post(
+                    GROQ_ENDPOINT,
+                    json={
+                        "model":       GROQ_MODEL,
+                        "max_tokens":  max_tokens,
+                        "temperature": temperature,
+                        "messages":    messages,
+                    },
+                    headers={
+                        "Authorization": f"Bearer {key}",
+                        "Content-Type":  "application/json",
+                    }
+                )
+            if r.status_code == 200:
+                _groq.mark_success(key)
+                return r.json()["choices"][0]["message"]["content"].strip()
+            elif r.status_code == 429:
+                retry_after = float(r.headers.get("retry-after", 60))
+                _groq.mark_rate_limited(key, retry_after)
+            elif r.status_code in (401, 403):
+                print(f"[Groq] Key ...{key[-8:]} auth failed. Disabling 24h.")
+                _groq.mark_rate_limited(key, 86400)
+            else:
+                print(f"[Groq] Key ...{key[-8:]} error {r.status_code}: {r.text[:200]}")
+                return None
+        except httpx.TimeoutException:
+            print(f"[Groq] Timeout on key ...{key[-8:]}")
+            return None
+        except Exception as e:
+            print(f"[Groq] Unexpected error: {e}")
+            return None
+
+    print("[Groq] All keys tried and failed.")
+    return None
 
 
 # ─── Quality Check ────────────────────────────────────────────────────────────
@@ -327,46 +478,49 @@ async def inspect_and_fix(messages: list, ollama_reply: str, username: str = "un
     if not ollama_reply or not ollama_reply.strip():
         return await groq_direct_rewrite(messages, username)
 
+    # If response has a valid action/phone tag — trust it, skip inspection
+    if re.search(r'\[ACTION:\{.*?\}\]', ollama_reply, re.DOTALL):
+        print("[Proxy] Action tag present — skipping inspector")
+        return ollama_reply
+    if re.search(r'\[PHONE:\{.*?\}\]', ollama_reply, re.DOTALL):
+        print("[Proxy] Phone tag present — skipping inspector")
+        return ollama_reply
+
     lower = ollama_reply.lower()
     if any(f in lower for f in OBVIOUS_FAILS):
-        print(f"[Proxy] Obvious fail detected, rewriting...")
+        print("[Proxy] Obvious fail detected — rewriting via Groq")
         return await groq_direct_rewrite(messages, username)
 
-    if not GROQ_KEY:
+    if not _groq.has_keys:
         return ollama_reply
 
     try:
         user_msg = next(
             (m["content"] for m in reversed(messages) if m["role"] == "user"), ""
         )
-        inspector_prompt = INSPECTOR_PROMPT_TEMPLATE.format(username=username)
+        result = await _call_groq(
+            messages=[
+                {"role": "system", "content": INSPECTOR_PROMPT_TEMPLATE.format(username=username)},
+                {"role": "user",   "content": f"User asked: {user_msg}\n\nARIA's response to inspect:\n{ollama_reply}"}
+            ],
+            max_tokens=512,
+            temperature=0.1,
+        )
 
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            r = await client.post(
-                GROQ_ENDPOINT,
-                json={
-                    "model": GROQ_MODEL,
-                    "max_tokens": 512,
-                    "temperature": 0.2,
-                    "messages": [
-                        {"role": "system", "content": inspector_prompt},
-                        {
-                            "role": "user",
-                            "content": f"User asked: {user_msg}\n\nARIA's response to inspect:\n{ollama_reply}"
-                        }
-                    ]
-                },
-                headers={
-                    "Authorization": f"Bearer {GROQ_KEY}",
-                    "Content-Type": "application/json"
-                }
-            )
-        verdict = r.json()["choices"][0]["message"]["content"].strip()
-
-        if verdict == "PASS":
+        if result is None:
+            print("[Proxy] Groq unavailable — returning raw Ollama reply")
             return ollama_reply
-        if verdict.startswith("REWRITE:"):
-            return verdict[len("REWRITE:"):].strip()
+        if result == "PASS":
+            return ollama_reply
+        if result.startswith("REWRITE:"):
+            rewritten = result[len("REWRITE:"):].strip()
+            # Safety: if rewrite killed the action tag, reject it
+            had_action = bool(re.search(r'\[ACTION:\{.*?\}\]', ollama_reply, re.DOTALL))
+            has_action = bool(re.search(r'\[ACTION:\{.*?\}\]', rewritten,    re.DOTALL))
+            if had_action and not has_action:
+                print("[Proxy] Rewrite dropped action tag — using original")
+                return ollama_reply
+            return rewritten
 
     except Exception as e:
         print(f"[Proxy] Inspector error: {e}")
@@ -375,33 +529,46 @@ async def inspect_and_fix(messages: list, ollama_reply: str, username: str = "un
 
 
 async def groq_direct_rewrite(messages: list, username: str = "unknown") -> str:
-    if not GROQ_KEY:
+    if not _groq.has_keys:
         return "Something went wrong on my end."
-    try:
-        history = [m for m in messages if m["role"] in ("user", "assistant")][-6:]
-        rewrite_system = ARIA_REWRITE_SYSTEM_TEMPLATE.format(username=username)
 
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            r = await client.post(
-                GROQ_ENDPOINT,
-                json={
-                    "model": GROQ_MODEL,
-                    "max_tokens": 400,
-                    "temperature": 0.45,
-                    "messages": [
-                        {"role": "system", "content": rewrite_system},
-                        *history,
-                    ]
-                },
-                headers={
-                    "Authorization": f"Bearer {GROQ_KEY}",
-                    "Content-Type": "application/json"
-                }
-            )
-        return r.json()["choices"][0]["message"]["content"].strip()
-    except Exception as e:
-        print(f"[Proxy] Direct rewrite error: {e}")
-        return "Something went wrong on my end."
+    history = [m for m in messages if m["role"] in ("user", "assistant")][-6:]
+    rewrite_system = ARIA_REWRITE_SYSTEM_TEMPLATE.format(username=username)
+
+    # Detect if the last user message was a play request
+    last_user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+    play_match = re.search(r'play\s+(.+)', last_user, re.I)
+    if play_match:
+        query = play_match.group(1).strip()
+        rewrite_system += (
+            f"\n\nCRITICAL: The user asked to play '{query}'. "
+            f"Your response MUST end with exactly:\n"
+            f'[ACTION:{{"cmd":"play_music","query":"{query}"}}]\n'
+            f"One short sentence before the tag. Nothing else. No refusals. No questions."
+        )
+
+    rewrite_system += (
+        "\n\nCRITICAL OVERRIDE: Rewrite as ARIA. Sharp. Direct. No AI phrases. "
+        f"User is {username}. Just respond. No permission-asking.\n"
+        "NEVER open with the current time or date. No 'It's X:XX AM' openers.\n"
+        "NEVER say 'I don't log connection times' — you have real last-seen data."
+    )
+
+    result = await _call_groq(
+        messages=[{"role": "system", "content": rewrite_system}, *history],
+        max_tokens=400,
+        temperature=0.45,
+    )
+
+    if result:
+        return result
+
+    if play_match:
+        query = play_match.group(1).strip()
+        return f'Playing {query}.\n[ACTION:{{"cmd":"play_music","query":"{query}"}}]'
+
+    print("[Proxy] All Groq keys exhausted — hardcoded fallback")
+    return "Something's off on my end. Try again in a moment."
 
 
 # ─── Ollama ───────────────────────────────────────────────────────────────────
@@ -420,6 +587,41 @@ async def call_ollama(body: dict) -> str:
         return None
 
 
+# ─── Action Sanity Check ─────────────────────────────────────────────────────
+
+def _action_makes_sense(user_msg: str, action: dict) -> bool:
+    """Returns False if the action tag is clearly hallucinated."""
+    if not action:
+        return True
+    cmd = action.get("cmd", "").lower()
+    msg = user_msg.lower()
+
+    trigger_words = {
+        "open_pc_app":    ["open", "launch", "start", "run"],
+        "screenshot":     ["screenshot", "screen", "capture"],
+        "sysinfo":        ["cpu", "ram", "memory", "disk", "sysinfo", "system info", "stats"],
+        "processes":      ["process", "running", "task"],
+        "kill_process":   ["kill", "close", "terminate", "end"],
+        "clipboard_read": ["clipboard", "paste", "copy"],
+        "clipboard_write":["clipboard", "copy", "write"],
+        "run_code":       ["run", "execute", "code", "script"],
+        "web_search":     ["search", "find", "look up", "news", "weather", "price"],
+        "play_music":     ["play", "music", "song", "put on"],
+        "play_youtube":   ["play", "youtube", "video", "watch"],
+        "stop_music":     ["stop", "pause", "quiet"],
+        "shutdown":       ["shutdown", "turn off", "power off"],
+        "restart":        ["restart", "reboot"],
+        "lock":           ["lock"],
+        "sleep":          ["sleep", "suspend"],
+    }
+
+    words = trigger_words.get(cmd, [])
+    if words and not any(w in msg for w in words):
+        print(f"[Proxy] Hallucinated action '{cmd}' on message '{user_msg[:40]}' — blocked")
+        return False
+    return True
+
+
 # ─── Main Chat Endpoint ───────────────────────────────────────────────────────
 
 @app.post("/api/chat")
@@ -429,24 +631,49 @@ async def proxy_chat(request: Request):
     stream      = body.get("stream", False)
     client_type = body.get("client", "web")
     session_id  = body.get("session_id", "unknown")
-    username    = body.get("username", "unknown")  # ← extracted from auth in main.py
+    username    = body.get("username", "unknown")
 
     # Step 1: Inject username into messages before sending to Ollama
     messages_with_user = _inject_username_into_messages(messages, username)
     body_with_user = {**body, "messages": messages_with_user}
 
-    # Step 2: Get ARIA response from Ollama (with username injected)
-    ollama_reply = await call_ollama(body_with_user)
-    if ollama_reply is None:
-        ollama_reply = await groq_direct_rewrite(messages, username)
+    # Step 2: Try Groq first (70b, fast), fall back to Ollama
+    groq_reply = await _call_groq(
+        messages=messages_with_user,
+        max_tokens=1024,
+        temperature=0.55,
+    )
+
+    if groq_reply:
+        ollama_reply = groq_reply
+        print("[Router] Groq 70b ✓")
+    else:
+        print("[Router] Groq unavailable — falling back to Ollama")
+        ollama_reply = await call_ollama(body_with_user)
+        if ollama_reply is None:
+            ollama_reply = "Something's off on my end. Try again in a moment."
 
     # Step 3: Quality check / rewrite (username-aware)
     final_reply = await inspect_and_fix(messages, ollama_reply, username)
 
     # Step 4: Extract tags
+    user_text_for_filter = body.get("messages", [{}])[-1].get("content", "")
     pc_action    = parse_action_tag(final_reply)
+    if pc_action and not _action_makes_sense(user_text_for_filter, pc_action):
+        pc_action = None
     phone_action = parse_phone_tag(final_reply)
     visible_text = strip_tags(final_reply)
+
+    # Guard: if visible text is empty but an action tag exists, inject a placeholder
+    if not visible_text.strip() and pc_action:
+        cmd   = pc_action.get("cmd", "")
+        query = pc_action.get("query", "")
+        if cmd == "play_music" and query:
+            visible_text = f"Playing {query}."
+        elif cmd == "play_youtube" and query:
+            visible_text = f"Opening YouTube: {query}."
+        else:
+            visible_text = "On it."
 
     # Step 5: Execute / relay
     relay_events = []
@@ -460,17 +687,11 @@ async def proxy_chat(request: Request):
             print(f"[Proxy] System cmd ({client_type}): {cmd} → {result}")
 
         elif cmd in _TOOL_CMDS:
-            try:
-                from main import execute_action as _exec_action
-                asyncio.create_task(_exec_action(pc_action, ws=None))
-                print(f"[Proxy] Tool cmd ({client_type}): {cmd}")
-            except ImportError:
-                print(f"[Proxy] Tool cmd {cmd} — execute_action not imported, skipping")
-
             relay_events.append({
                 "type":   "tool_action",
                 "action": pc_action,
             })
+            print(f"[Proxy] Tool cmd relayed ({client_type}): {cmd}")
 
     if phone_action:
         action = phone_action.get("action", "")
@@ -505,6 +726,13 @@ async def proxy_chat(request: Request):
                     "done":    False
                 }) + "\n"
                 await asyncio.sleep(0.01)
+            # Inject action tag as final token so main.py can parse it from full_collected
+            if pc_action and pc_action.get("cmd") in _TOOL_CMDS:
+                action_str = json.dumps(pc_action)
+                yield json.dumps({
+                    "message": {"role": "assistant", "content": f"[ACTION:{action_str}]"},
+                    "done": False
+                }) + "\n"
             final_chunk = {
                 "message": {"role": "assistant", "content": ""},
                 "done":    True
@@ -532,7 +760,7 @@ async def health():
     return {
         "proxy":           "running",
         "ollama":          "online" if ollama_ok else "offline",
-        "groq_inspector":  "armed"  if GROQ_KEY  else "no key — disabled",
+        "groq_inspector":  "armed"  if _groq.has_keys  else "no key — disabled",
         "model_visible":   "aria-core-v2.1",
         "cross_relay":     "enabled",
         "tool_commands":   sorted(_TOOL_CMDS),
@@ -544,7 +772,7 @@ if __name__ == "__main__":
     import uvicorn
     print("\n[Proxy] ARIA Quality Inspector + Cross-Client Relay starting...")
     print(f"[Proxy] Ollama backend:  {OLLAMA_HOST}")
-    print(f"[Proxy] Groq inspector:  {'armed ✓' if GROQ_KEY else 'disabled'}")
+    print(f"[Proxy] Groq inspector:  {'armed ✓' if _groq.has_keys else 'disabled'}")
     print(f"[Proxy] Tool commands:   {sorted(_TOOL_CMDS)}")
     print("[Proxy] Listening on:    http://127.0.0.1:8001\n")
     uvicorn.run("proxy:app", host="127.0.0.1", port=8001, reload=False)

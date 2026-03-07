@@ -1,0 +1,6 @@
+websockets>=11.0
+pyautogui>=0.9.55
+psutil>=5.9.0
+pyperclip>=1.8.2
+ytmusicapi>=0.21.3
+yt-dlp>=2026.02.28

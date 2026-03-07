@@ -104,6 +104,27 @@
     z-index: 1;
   }
 
+/* ── Login Video Background ── */
+#login-video-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  z-index: -1;
+  opacity: 0.35;
+  filter: saturate(0.4) brightness(0.5);
+  pointer-events: none;
+}
+
+#login-video-overlay {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at center, rgba(5,5,8,0.55) 0%, rgba(5,5,8,0.85) 100%);
+  z-index: -1;
+  pointer-events: none;
+}
+
   /* ── Header ── */
   #header {
     background: linear-gradient(180deg, rgba(10,10,20,0.98) 0%, rgba(8,8,14,0.95) 100%);
@@ -414,13 +435,100 @@
     box-shadow: inset 0 0 30px rgba(0,255,157,0.02);
   }
 
-  /* Typing cursor */
-  .typing-cursor::after {
-    content: '▋';
-    color: var(--accent2);
-    animation: blink 0.65s infinite;
-    font-size: 14px;
-  }
+  /* Typing cursor — sharper, glowing */
+.typing-cursor::after {
+  content: '▋';
+  color: var(--accent2);
+  font-size: 13px;
+  margin-left: 1px;
+  animation: cursor-blink 0.5s steps(1) infinite;
+  text-shadow: 0 0 8px var(--accent2), 0 0 18px rgba(139,92,246,0.5);
+  vertical-align: baseline;
+}
+
+@keyframes cursor-blink {
+  0%, 49%  { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+/* Thinking bubble — shimmer sweep while ARIA hasn't replied yet */
+.msg-bubble.thinking-state::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    105deg,
+    transparent 30%,
+    rgba(109,40,217,0.1) 50%,
+    transparent 70%
+  );
+  background-size: 200% 100%;
+  animation: think-sweep 1.4s ease-in-out infinite;
+  pointer-events: none;
+  border-radius: inherit;
+}
+
+.msg-bubble.thinking-state {
+  position: relative;
+  overflow: hidden;
+  min-width: 100px;
+}
+
+@keyframes think-sweep {
+  0%   { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* Left border pulses purple while thinking, switches to green when typing */
+.msg.aria .msg-bubble.thinking-state {
+  border-left-color: var(--accent2);
+  animation: think-border-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes think-border-pulse {
+  0%, 100% { border-left-color: var(--accent2); box-shadow: inset 0 0 20px rgba(109,40,217,0.04), -2px 0 10px rgba(109,40,217,0.25); }
+  50%       { border-left-color: var(--accent3); box-shadow: inset 0 0 40px rgba(139,92,246,0.08), -2px 0 20px rgba(139,92,246,0.45); }
+}
+
+/* The animated dots + label inside the thinking bubble */
+.thinking-indicator {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 0;
+  user-select: none;
+}
+
+.think-label {
+  font-family: var(--font-display);
+  font-size: 9px;
+  letter-spacing: 2.5px;
+  color: var(--accent3);
+  text-transform: uppercase;
+  animation: think-label-fade 2s ease-in-out infinite;
+}
+
+@keyframes think-label-fade {
+  0%, 85%, 100% { opacity: 0.7; }
+  92%            { opacity: 0.25; }
+}
+
+.think-dots { display: flex; gap: 5px; align-items: center; }
+
+.think-dot {
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  animation: think-dot-wave 1.2s ease-in-out infinite;
+}
+
+.think-dot:nth-child(1) { background: var(--accent);  box-shadow: 0 0 6px var(--accent);  animation-delay: 0s; }
+.think-dot:nth-child(2) { background: var(--accent2); box-shadow: 0 0 6px var(--accent2); animation-delay: 0.18s; }
+.think-dot:nth-child(3) { background: var(--accent3); box-shadow: 0 0 6px var(--accent3); animation-delay: 0.36s; }
+
+@keyframes think-dot-wave {
+  0%, 100% { transform: translateY(0)    scale(0.65); opacity: 0.35; }
+  50%       { transform: translateY(-5px) scale(1.1);  opacity: 1; }
+}
 
   @keyframes blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
 
@@ -1160,6 +1268,407 @@
   text-transform: uppercase;
 }
 
+
+/* ── Voice Chat Mode ─────────────────────────────────────────────────── */
+
+/* Voice chat button in header */
+#voice-chat-btn {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text3);
+  padding: 5px 12px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 1px;
+  cursor: pointer;
+  border-radius: 2px;
+  transition: all var(--transition);
+  text-transform: uppercase;
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+#voice-chat-btn:hover {
+  border-color: var(--cyan);
+  color: var(--cyan);
+  background: rgba(0,229,255,0.08);
+  box-shadow: 0 0 12px rgba(0,229,255,0.2);
+}
+
+#voice-chat-btn.active {
+  border-color: var(--red);
+  color: var(--red);
+  background: rgba(255,51,102,0.1);
+  box-shadow: 0 0 16px rgba(255,51,102,0.3);
+  animation: vc-btn-pulse 2s infinite;
+}
+
+@keyframes vc-btn-pulse {
+  0%, 100% { box-shadow: 0 0 10px rgba(255,51,102,0.3); }
+  50%       { box-shadow: 0 0 25px rgba(255,51,102,0.6); }
+}
+
+/* ── Voice Chat Overlay ── */
+#voice-chat-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.92);
+  z-index: 2000;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  backdrop-filter: blur(12px);
+  animation: vc-overlay-in 0.3s cubic-bezier(0.22,1,0.36,1);
+}
+
+#voice-chat-overlay.open {
+  display: flex;
+}
+
+@keyframes vc-overlay-in {
+  from { opacity: 0; transform: scale(0.97); }
+  to   { opacity: 1; transform: scale(1); }
+}
+
+/* ── Orb ── */
+#vc-orb-wrap {
+  position: relative;
+  width: 180px;
+  height: 180px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 36px;
+}
+
+/* Outer glow rings */
+#vc-orb-wrap::before,
+#vc-orb-wrap::after {
+  content: '';
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  transition: all 0.4s ease;
+}
+
+#vc-orb-wrap::before {
+  inset: -20px;
+  border: 1px solid rgba(0,229,255,0.12);
+  animation: vc-ring-spin 8s linear infinite;
+}
+
+#vc-orb-wrap::after {
+  inset: -40px;
+  border: 1px solid rgba(109,40,217,0.08);
+  animation: vc-ring-spin 14s linear infinite reverse;
+}
+
+@keyframes vc-ring-spin {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+
+#vc-orb {
+  width: 120px;
+  height: 120px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 38% 36%,
+    rgba(139,92,246,0.35) 0%,
+    rgba(109,40,217,0.2) 40%,
+    rgba(5,5,8,0.9) 100%
+  );
+  border: 1px solid rgba(139,92,246,0.4);
+  box-shadow:
+    0 0 30px rgba(109,40,217,0.3),
+    0 0 60px rgba(109,40,217,0.1),
+    inset 0 0 30px rgba(109,40,217,0.1);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  transition: all 0.3s ease;
+  cursor: default;
+}
+
+/* State: idle */
+#vc-orb.idle {
+  background: radial-gradient(circle at 38% 36%,
+    rgba(139,92,246,0.35) 0%,
+    rgba(109,40,217,0.2) 40%,
+    rgba(5,5,8,0.9) 100%
+  );
+  border-color: rgba(139,92,246,0.4);
+  box-shadow: 0 0 30px rgba(109,40,217,0.3), inset 0 0 30px rgba(109,40,217,0.1);
+  animation: vc-orb-idle 4s ease-in-out infinite;
+}
+
+@keyframes vc-orb-idle {
+  0%, 100% { box-shadow: 0 0 30px rgba(109,40,217,0.3), inset 0 0 30px rgba(109,40,217,0.1); }
+  50%       { box-shadow: 0 0 50px rgba(109,40,217,0.5), inset 0 0 40px rgba(109,40,217,0.2); }
+}
+
+/* State: listening */
+#vc-orb.listening {
+  background: radial-gradient(circle at 38% 36%,
+    rgba(0,255,157,0.4) 0%,
+    rgba(0,200,120,0.2) 40%,
+    rgba(5,5,8,0.9) 100%
+  );
+  border-color: rgba(0,255,157,0.6);
+  box-shadow: 0 0 40px rgba(0,255,157,0.4), inset 0 0 30px rgba(0,255,157,0.1);
+  animation: vc-orb-listen 1.2s ease-in-out infinite;
+}
+
+@keyframes vc-orb-listen {
+  0%, 100% { transform: scale(1);    box-shadow: 0 0 30px rgba(0,255,157,0.3), inset 0 0 20px rgba(0,255,157,0.1); }
+  50%       { transform: scale(1.04); box-shadow: 0 0 55px rgba(0,255,157,0.5), inset 0 0 40px rgba(0,255,157,0.2); }
+}
+
+/* State: speaking (ARIA talking) */
+#vc-orb.speaking {
+  background: radial-gradient(circle at 38% 36%,
+    rgba(0,229,255,0.4) 0%,
+    rgba(0,180,220,0.2) 40%,
+    rgba(5,5,8,0.9) 100%
+  );
+  border-color: rgba(0,229,255,0.6);
+  box-shadow: 0 0 40px rgba(0,229,255,0.4), inset 0 0 30px rgba(0,229,255,0.1);
+  animation: vc-orb-speak 0.6s ease-in-out infinite alternate;
+}
+
+@keyframes vc-orb-speak {
+  from { transform: scale(1);    box-shadow: 0 0 30px rgba(0,229,255,0.3); }
+  to   { transform: scale(1.06); box-shadow: 0 0 60px rgba(0,229,255,0.6); }
+}
+
+/* State: thinking */
+#vc-orb.thinking {
+  background: radial-gradient(circle at 38% 36%,
+    rgba(255,214,10,0.35) 0%,
+    rgba(200,160,0,0.2) 40%,
+    rgba(5,5,8,0.9) 100%
+  );
+  border-color: rgba(255,214,10,0.5);
+  box-shadow: 0 0 35px rgba(255,214,10,0.3), inset 0 0 25px rgba(255,214,10,0.1);
+  animation: vc-orb-think 1.5s ease-in-out infinite;
+}
+
+@keyframes vc-orb-think {
+  0%, 100% { transform: scale(1);    opacity: 1; }
+  50%       { transform: scale(0.97); opacity: 0.8; }
+}
+
+/* Orb icon */
+#vc-orb-icon {
+  font-size: 36px;
+  user-select: none;
+  transition: all 0.3s ease;
+  filter: drop-shadow(0 0 8px rgba(139,92,246,0.6));
+}
+
+/* Equalizer bars inside orb when listening */
+#vc-eq {
+  display: none;
+  position: absolute;
+  bottom: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  gap: 3px;
+  align-items: flex-end;
+  height: 20px;
+}
+
+#vc-orb.listening #vc-eq { display: flex; }
+#vc-orb.listening #vc-orb-icon { opacity: 0; }
+
+.vc-eq-bar {
+  width: 3px;
+  background: var(--green);
+  border-radius: 2px;
+  animation: vc-eq-anim 0.6s ease-in-out infinite alternate;
+  box-shadow: 0 0 4px var(--green);
+}
+
+.vc-eq-bar:nth-child(1) { animation-duration: 0.5s; animation-delay: 0s; }
+.vc-eq-bar:nth-child(2) { animation-duration: 0.7s; animation-delay: 0.1s; }
+.vc-eq-bar:nth-child(3) { animation-duration: 0.4s; animation-delay: 0.2s; }
+.vc-eq-bar:nth-child(4) { animation-duration: 0.8s; animation-delay: 0.05s; }
+.vc-eq-bar:nth-child(5) { animation-duration: 0.55s; animation-delay: 0.15s; }
+
+@keyframes vc-eq-anim {
+  from { height: 3px;  opacity: 0.5; }
+  to   { height: 18px; opacity: 1; }
+}
+
+/* ── Status label under orb ── */
+#vc-status-label {
+  font-family: var(--font-display);
+  font-size: 11px;
+  letter-spacing: 3px;
+  color: var(--text3);
+  text-transform: uppercase;
+  margin-bottom: 24px;
+  height: 18px;
+  transition: color 0.3s ease;
+}
+
+#vc-status-label.listening  { color: var(--green); }
+#vc-status-label.thinking   { color: var(--yellow); }
+#vc-status-label.speaking   { color: var(--cyan); }
+#vc-status-label.idle       { color: var(--text3); }
+
+/* ── Live transcript box ── */
+#vc-transcript-wrap {
+  width: min(480px, 90vw);
+  min-height: 60px;
+  max-height: 160px;
+  overflow-y: auto;
+  background: rgba(10,10,20,0.7);
+  border: 1px solid var(--border2);
+  border-radius: 6px;
+  padding: 12px 16px;
+  margin-bottom: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#vc-transcript-wrap::-webkit-scrollbar { width: 2px; }
+#vc-transcript-wrap::-webkit-scrollbar-thumb { background: var(--border2); }
+
+.vc-line {
+  font-size: 13px;
+  line-height: 1.5;
+  font-family: var(--font-mono);
+  animation: vc-line-in 0.2s ease;
+}
+
+@keyframes vc-line-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.vc-line.user { color: var(--accent3); }
+.vc-line.user::before {
+  content: 'YOU  › ';
+  font-family: var(--font-display);
+  font-size: 9px;
+  letter-spacing: 2px;
+  opacity: 0.6;
+  margin-right: 4px;
+}
+
+.vc-line.aria { color: var(--text); }
+.vc-line.aria::before {
+  content: 'ARIA › ';
+  font-family: var(--font-display);
+  font-size: 9px;
+  letter-spacing: 2px;
+  color: var(--green);
+  opacity: 0.8;
+  margin-right: 4px;
+}
+
+.vc-line.sys {
+  color: var(--text3);
+  font-size: 11px;
+  font-family: var(--font-display);
+  letter-spacing: 1px;
+  text-align: center;
+}
+
+/* Partial / streaming line */
+.vc-line.aria.streaming::after {
+  content: '▋';
+  color: var(--accent2);
+  animation: blink 0.65s infinite;
+  margin-left: 2px;
+  font-size: 12px;
+}
+
+/* ── Controls row ── */
+#vc-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.vc-ctrl-btn {
+  background: var(--bg3);
+  border: 1px solid var(--border2);
+  color: var(--text2);
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 16px;
+  transition: all var(--transition);
+  flex-shrink: 0;
+}
+
+.vc-ctrl-btn:hover {
+  border-color: var(--accent2);
+  color: var(--accent3);
+  background: rgba(109,40,217,0.15);
+}
+
+#vc-end-btn {
+  width: 56px;
+  height: 56px;
+  font-size: 20px;
+  background: rgba(255,51,102,0.1);
+  border-color: rgba(255,51,102,0.4);
+  color: var(--red);
+  box-shadow: 0 0 20px rgba(255,51,102,0.15);
+}
+
+#vc-end-btn:hover {
+  background: rgba(255,51,102,0.2);
+  border-color: var(--red);
+  box-shadow: 0 0 30px rgba(255,51,102,0.35);
+  color: var(--red);
+}
+
+/* ── Hint text ── */
+#vc-hint {
+  margin-top: 20px;
+  font-family: var(--font-display);
+  font-size: 9px;
+  letter-spacing: 2px;
+  color: var(--text3);
+  text-align: center;
+}
+
+/* ── Connecting spinner ── */
+#vc-connecting {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  position: absolute;
+}
+
+#vc-connecting.show { display: flex; }
+
+.vc-spinner {
+  width: 36px;
+  height: 36px;
+  border: 2px solid var(--border2);
+  border-top-color: var(--accent2);
+  border-radius: 50%;
+  animation: vc-spin 0.8s linear infinite;
+}
+
+@keyframes vc-spin {
+  to { transform: rotate(360deg); }
+}
 .sys-cmd-btn:hover { border-color: var(--red); color: var(--red); background: rgba(255,51,102,0.06); }
 .sys-cmd-btn.lock:hover { border-color: var(--yellow); color: var(--yellow); background: rgba(255,214,10,0.06); }
 .sys-cmd-btn.sleep:hover { border-color: var(--cyan); color: var(--cyan); background: rgba(0,229,255,0.06); }
@@ -1291,6 +1800,110 @@
   color: var(--accent3);
   line-height: 1;
 }
+
+/* ── Mic Device Selector ── */
+#mic-device-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+#mic-device-select {
+  flex: 1;
+  background: var(--bg3);
+  border: 1px solid var(--border2);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 6px 8px;
+  border-radius: 3px;
+  outline: none;
+  cursor: pointer;
+  transition: border-color var(--transition);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#mic-device-select:focus { border-color: var(--accent2); }
+#mic-device-select option { background: var(--bg3); }
+
+#mic-refresh-btn {
+  background: var(--bg3);
+  border: 1px solid var(--border2);
+  color: var(--text3);
+  width: 30px; height: 30px;
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 13px;
+  display: flex; align-items: center; justify-content: center;
+  transition: all var(--transition);
+  flex-shrink: 0;
+}
+
+#mic-refresh-btn:hover {
+  border-color: var(--accent2);
+  color: var(--accent3);
+}
+
+/* Mic select inside voice overlay */
+#vc-mic-select-wrap {
+  position: absolute;
+  bottom: 70px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(10,10,22,0.85);
+  border: 1px solid var(--border2);
+  border-radius: 20px;
+  padding: 6px 12px;
+  font-size: 10px;
+  font-family: var(--font-display);
+  letter-spacing: 1px;
+  color: var(--text3);
+  white-space: nowrap;
+  max-width: min(360px, 90vw);
+}
+
+#vc-mic-inline-select {
+  background: transparent;
+  border: none;
+  color: var(--accent3);
+  font-family: var(--font-display);
+  font-size: 10px;
+  letter-spacing: 1px;
+  outline: none;
+  cursor: pointer;
+  max-width: 200px;
+  text-overflow: ellipsis;
+}
+/* Thinking → typing crossfade transition */
+@keyframes thinking-to-typing {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+/* Typing status label — flashes briefly when ARIA starts responding */
+.typing-status-label {
+  font-family: var(--font-display);
+  font-size: 9px;
+  letter-spacing: 2.5px;
+  color: var(--green);
+  text-transform: uppercase;
+  margin-bottom: 6px;
+  transition: opacity 0.4s ease;
+  animation: thinking-to-typing 0.15s ease forwards;
+}
+
+.msg-bubble.typing-cursor span {
+  animation: thinking-to-typing 0.18s ease forwards;
+  display: inline;
+}
+
+#vc-mic-inline-select option { background: var(--bg2); color: var(--text); }
 </style>
 </head>
 <body>
@@ -1299,8 +1912,21 @@
 
 <!-- ── Login Screen ────────────────────────────────────────────────────────── -->
 <div id="login-screen" style="display:none;">
+  <!-- Video Background -->
+  <video id="login-video-bg" autoplay muted loop playsinline>
+    <source src="bg.mp4" type="video/mp4">
+  </video>
+  <div id="login-video-overlay"></div>
+
   <div class="login-logo">ARIA</div>
-  <div class="login-sub">SECURE ACCESS REQUIRED</div>
+  <div class="login-sub">ACCESS REQUIRED!</div>
+  
+  <!-- Connection Status Indicator -->
+  <div id="login-status" style="margin-bottom: 16px; display: flex; align-items: center; gap: 8px; font-family: var(--font-display); font-size: 11px; letter-spacing: 1px; background: var(--bg3); padding: 8px 16px; border: 1px solid var(--border); border-radius: 4px;">
+    <div id="login-status-dot" style="width: 10px; height: 10px; border-radius: 50%; background: var(--yellow); box-shadow: 0 0 10px var(--yellow);"></div>
+    <span id="login-status-text" style="color: var(--text3);">CHECKING STATUS...</span>
+  </div>
+  
   <input id="l-user" class="login-input" placeholder="username" autocomplete="username" spellcheck="false">
   <input id="l-pass" class="login-input" type="password" placeholder="password" autocomplete="current-password">
   <label class="login-remember">
@@ -1329,7 +1955,9 @@
       <button class="header-btn" onclick="openSettings()" title="Settings">⚙ CFG</button>
     </div>
   </div>
-
+<button id="voice-chat-btn" onclick="toggleVoiceChat()" title="Voice Chat Mode">
+  ◉ VOICE
+</button>
   <!-- Scroll-to-bottom button -->
   <button id="scroll-btn" onclick="scrollToBottom(true)">▼ JUMP TO BOTTOM</button>
 
@@ -1415,7 +2043,15 @@
       />
       <span id="pair-status">⬡ unpaired</span>
     </div>
-
+ <div class="voice-row">
+        <div class="voice-label">MIC INPUT <span id="mic-count-val" style="color:var(--text3);">— devices</span></div>
+        <div id="mic-device-row">
+          <select id="mic-device-select">
+            <option value="">Default Microphone</option>
+          </select>
+          <button id="mic-refresh-btn" onclick="refreshMicDevices()" title="Refresh mic list">↻</button>
+        </div>
+      </div>
     <!-- Voice -->
     <div>
       <div class="settings-section-title">Voice & TTS</div>
@@ -1514,7 +2150,48 @@
     <button class="modal-close" onclick="document.getElementById('modal-overlay').classList.remove('open')">CLOSE ×</button>
   </div>
 </div>
+<!-- Voice Chat Overlay -->
+<div id="voice-chat-overlay">
 
+  <!-- Orb -->
+  <div id="vc-orb-wrap">
+    <div id="vc-orb" class="idle">
+      <span id="vc-orb-icon">◉</span>
+      <div id="vc-eq">
+        <div class="vc-eq-bar"></div>
+        <div class="vc-eq-bar"></div>
+        <div class="vc-eq-bar"></div>
+        <div class="vc-eq-bar"></div>
+        <div class="vc-eq-bar"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Status -->
+  <div id="vc-status-label" class="idle">READY</div>
+
+  <!-- Live transcript -->
+  <div id="vc-transcript-wrap">
+    <div class="vc-line sys">Voice session will appear here</div>
+  </div>
+
+  <!-- Controls -->
+  <div id="vc-controls">
+    <button class="vc-ctrl-btn" id="vc-mute-btn" title="Mute mic" onclick="vcToggleMute()">🎤</button>
+    <button id="vc-end-btn" class="vc-ctrl-btn" onclick="endVoiceChat()" title="End voice chat">✕</button>
+    <button class="vc-ctrl-btn" id="vc-tts-btn" title="Toggle ARIA voice" onclick="vcToggleTts()">🔊</button>
+  </div>
+<!-- Mic selector inside voice overlay -->
+  <div id="vc-mic-select-wrap">
+    <span>🎤</span>
+    <select id="vc-mic-inline-select" onchange="vcSwitchMic(this.value)">
+      <option value="">Default Mic</option>
+    </select>
+    <span onclick="refreshMicDevices()" style="cursor:pointer;color:var(--text3);">↻</span>
+  </div>
+  <div id="vc-hint">SAY "QUIT" OR "EXIT" TO END · PAUSE 2S WHEN DONE SPEAKING</div>
+
+</div>
 <!-- Toast -->
 <div id="toast"></div>
 
@@ -1563,21 +2240,29 @@ function showApp()        { document.getElementById("app").style.display = "flex
 function showLoginScreen(){ document.getElementById("app").style.display = "none"; document.getElementById("login-screen").style.display = "flex"; }
 
 async function checkAuth() {
-  if (!ARIA_AUTH) { showLoginScreen(); return false; }
+  if (!ARIA_AUTH) { 
+    showLoginScreen(); 
+    return false; 
+  }
+  
   try {
-    const r = await ariaFetch("/health");
+    const r = await fetch("/health", {
+      headers: { "Authorization": ARIA_AUTH }
+    });
+    
     if (r.status === 401) {
       clearSavedAuth();
       showLoginScreen();
       return false;
     }
-  } catch {
-    // Server unreachable — still show app and let WS handle reconnect
+    
     showApp();
     return true;
+  } catch {
+    // Server unreachable - still show login screen with offline status
+    showLoginScreen();
+    return false;
   }
-  showApp();
-  return true;
 }
 
 async function doLogin() {
@@ -1604,7 +2289,7 @@ async function doLogin() {
     }
   } catch {
     ARIA_AUTH = "";
-    errEl.textContent = "Server unreachable.";
+    errEl.textContent = "Server is offline.";
   }
 }
 
@@ -1685,7 +2370,86 @@ function scheduleReconnect() {
     connectWS();
   }, reconnectDelay);
 }
+// Add this function to check ARIA's connection status
+// Replace the checkAriaStatus function with this:
 
+function checkAriaStatus() {
+  const statusDot = document.getElementById('login-status-dot');
+  const statusText = document.getElementById('login-status-text');
+  
+  if (!statusDot || !statusText) return;
+  
+  // Use the public endpoint that doesn't require auth
+  fetch('/public/status', { 
+    method: 'GET',
+    signal: AbortSignal.timeout(3000)
+  })
+  .then(response => {
+    if (response.ok) {
+      return response.json();
+    }
+    throw new Error('Status check failed');
+  })
+  .then(data => {
+    console.log('Status data:', data); // Add this for debugging
+    
+    if (data.status === 'online') {
+      if (data.state === 'idle') {
+        statusDot.style.background = 'var(--green)';
+        statusDot.style.boxShadow = '0 0 15px var(--green)';
+        statusText.textContent = 'ARIA IS ASLEEP · IDLE';
+        statusText.style.color = 'var(--green)';
+      } else if (data.state === 'busy') {
+        statusDot.style.background = 'var(--yellow)';
+        statusDot.style.boxShadow = '0 0 15px var(--yellow)';
+        statusText.textContent = 'ARIA IS ONLINE · PROCESSING';
+        statusText.style.color = 'var(--yellow)';
+      } else {
+        statusDot.style.background = 'var(--green)';
+        statusDot.style.boxShadow = '0 0 15px var(--green)';
+        statusText.textContent = 'ARIA IS ONLINE · AWAITING';
+        statusText.style.color = 'var(--green)';
+      }
+    } else {
+      statusDot.style.background = 'var(--red)';
+      statusDot.style.boxShadow = '0 0 10px var(--red)';
+      statusText.textContent = 'ARIA IS SLEEPING';
+      statusText.style.color = 'var(--red)';
+    }
+  })
+  .catch(error => {
+    console.error('Status check error:', error);
+    statusDot.style.background = 'var(--red)';
+    statusDot.style.boxShadow = '0 0 10px var(--red)';
+    statusText.textContent = 'ARIA IS OFFLINE';
+    statusText.style.color = 'var(--red)';
+  });
+}
+
+// Also update the showLoginScreen function
+function showLoginScreen() {
+  document.getElementById("app").style.display = "none";
+  document.getElementById("login-screen").style.display = "flex";
+  checkAriaStatus(); // Call immediately
+  
+  // Clear any existing interval
+  if (window.statusInterval) {
+    clearInterval(window.statusInterval);
+  }
+  
+  // Check every 5 seconds
+  window.statusInterval = setInterval(checkAriaStatus, 5000);
+}
+
+// Clear interval when logged in
+function showApp() {
+  document.getElementById("app").style.display = "flex";
+  document.getElementById("login-screen").style.display = "none";
+  if (window.statusInterval) {
+    clearInterval(window.statusInterval);
+    window.statusInterval = null;
+  }
+}
 function setStatus(state) {
   const dot = document.getElementById('status-dot');
   const txt = document.getElementById('status-text');
@@ -1747,18 +2511,51 @@ function handleWsMessage(data) {
 
   switch (data.type) {
     case 'start':
-      isStreaming = true;
-      setSendBtn(false);
-      currentBubble = addMessage('aria', '', true);
-      break;
-
-    case 'token':
-      if (currentBubble) {
-        currentBubble.textContent += data.content;
-        scrollToBottom();
+  isStreaming = true;
+  setSendBtn(false);
+  currentBubble = addMessage('aria', '', false);
+  // start with nothing — wait for 'thinking' signal
+  break;
+case 'thinking':
+  if (currentBubble && !currentBubble.classList.contains('thinking-state')) {
+    currentBubble.classList.add('thinking-state');
+    currentBubble.innerHTML = `
+      <div class="thinking-indicator">
+        <div class="think-dots">
+          <div class="think-dot"></div>
+          <div class="think-dot"></div>
+          <div class="think-dot"></div>
+        </div>
+        <span class="think-label">THINKING</span>
+      </div>`;
+    scrollToBottom();
+  }
+  break;
+ case 'token':
+  if (currentBubble) {
+    if (currentBubble.classList.contains('thinking-state')) {
+      currentBubble.classList.remove('thinking-state');
+      currentBubble.innerHTML = '';
+      // Add a tiny "TYPING" status label above the text
+      // Flash typing indicator in the msg-label instead (outside bubble)
+      const labelEl = currentBubble.closest('.msg')?.querySelector('.msg-label');
+      if (labelEl) {
+        const orig = labelEl.textContent;
+        labelEl.textContent = 'ARIA · TYPING ▋';
+        labelEl.style.color = 'var(--green)';
+        // It will restore itself on 'done'
+        currentBubble._origLabel = orig;
+        currentBubble._labelEl = labelEl;
       }
-      break;
-
+      currentBubble.classList.add('typing-cursor');
+      currentBubble._textSpan = document.createElement('span');
+      currentBubble.appendChild(currentBubble._textSpan);
+    }
+    const target = currentBubble._textSpan || currentBubble;
+    target.textContent += data.content;
+    scrollToBottom();
+  }
+  break;
     case 'audio':
       if (data.data) playAudio(data.data);
       break;
@@ -1769,14 +2566,20 @@ function handleWsMessage(data) {
       addSysMsg(`Transcribed: "${data.text}"`);
       break;
 
-    case 'done':
-      isStreaming = false;
-      if (currentBubble) currentBubble.classList.remove('typing-cursor');
-      currentBubble = null;
-      setSendBtn(true);
-      updateMemoryBadge();
-      break;
-
+case 'done':
+  isStreaming = false;
+  if (currentBubble) {
+    currentBubble.classList.remove('typing-cursor');
+    if (currentBubble._labelEl) {
+      currentBubble._labelEl.textContent = currentBubble._origLabel;
+      currentBubble._labelEl.style.color = '';
+    }
+    currentBubble._textSpan = null;
+  }
+  currentBubble = null;
+  setSendBtn(true);
+  updateMemoryBadge();
+  break;
     case 'error':
       isStreaming = false;
       currentBubble = null;
@@ -1822,13 +2625,94 @@ function sendMessage() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// VOICE INPUT
+// VOICE INPUT + MIC DEVICE MANAGEMENT
 // ═══════════════════════════════════════════════════════════════════════════
+
+let _selectedMicId = '';   // deviceId of chosen mic, '' = browser default
+let _micDevices    = [];   // cached list of audio input devices
+
+/**
+ * Enumerate all audio input devices and populate both dropdowns.
+ * Called on page load and whenever user clicks ↻.
+ * On mobile, enumeration only returns real labels AFTER getUserMedia has
+ * been granted at least once — so we silently request a throwaway stream first.
+ */
+async function refreshMicDevices() {
+  try {
+    // Warm-up: trigger permission prompt so labels are available
+    const warmup = await navigator.mediaDevices.getUserMedia({ audio: true });
+    warmup.getTracks().forEach(t => t.stop());
+  } catch { /* permission denied — still enumerate what we can */ }
+
+  let devices = [];
+  try {
+    const all = await navigator.mediaDevices.enumerateDevices();
+    devices = all.filter(d => d.kind === 'audioinput');
+  } catch { return; }
+
+  _micDevices = devices;
+
+  const opts = devices.map((d, i) => {
+    const label = d.label || `Microphone ${i + 1}`;
+    return `<option value="${d.deviceId}">${label}</option>`;
+  }).join('');
+
+  const defaultOpt = '<option value="">Default Microphone</option>';
+
+  // Settings panel dropdown
+  const settingsEl = document.getElementById('mic-device-select');
+  if (settingsEl) {
+    settingsEl.innerHTML = defaultOpt + opts;
+    settingsEl.value = _selectedMicId;
+    settingsEl.onchange = () => { _selectedMicId = settingsEl.value; _syncMicSelects(); };
+  }
+
+  // Voice overlay inline dropdown
+  const vcEl = document.getElementById('vc-mic-inline-select');
+  if (vcEl) {
+    vcEl.innerHTML = defaultOpt + opts;
+    vcEl.value = _selectedMicId;
+  }
+
+  // Update count badge
+  const badge = document.getElementById('mic-count-val');
+  if (badge) badge.textContent = `${devices.length} device${devices.length !== 1 ? 's' : ''}`;
+}
+
+/** Keep both dropdowns in sync when user picks in either one */
+function _syncMicSelects() {
+  const settingsEl = document.getElementById('mic-device-select');
+  const vcEl       = document.getElementById('vc-mic-inline-select');
+  if (settingsEl) settingsEl.value = _selectedMicId;
+  if (vcEl)       vcEl.value       = _selectedMicId;
+}
+
+/** Called from voice-overlay dropdown */
+function vcSwitchMic(deviceId) {
+  _selectedMicId = deviceId;
+  _syncMicSelects();
+  if (isRecording) {
+    // Restart recording with new mic immediately
+    stopRecording();
+    setTimeout(toggleMic, 150);
+  }
+  showToast(deviceId ? 'Mic switched' : 'Using default mic');
+}
+
+/** Build getUserMedia constraints using selected mic */
+function _getMicConstraints() {
+  const base = { echoCancellation: true, noiseSuppression: true, sampleRate: 16000 };
+  if (_selectedMicId) {
+    return { audio: { ...base, deviceId: { exact: _selectedMicId } } };
+  }
+  return { audio: base };
+}
+
 async function toggleMic() {
   if (isRecording) { stopRecording(); return; }
 
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = await navigator.mediaDevices.getUserMedia(_getMicConstraints());
     const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/ogg';
     mediaRecorder = new MediaRecorder(stream, { mimeType });
     audioChunks = [];
@@ -1856,8 +2740,19 @@ async function toggleMic() {
     micBtn.setAttribute('aria-label', 'Stop Recording');
     document.getElementById('waveform').classList.add('active');
 
+    // Refresh device list after first successful permission grant
+    if (_micDevices.length === 0) refreshMicDevices();
+
   } catch(e) {
-    showToast('Mic access denied');
+    if (e.name === 'OverconstrainedError' || e.name === 'NotFoundError') {
+      // Chosen mic gone — fall back to default
+      _selectedMicId = '';
+      _syncMicSelects();
+      showToast('Mic not found — using default');
+      toggleMic();
+    } else {
+      showToast('Mic access denied');
+    }
   }
 }
 
@@ -1879,9 +2774,16 @@ function stopRecording() {
 function playAudio(b64) {
   try {
     const audio = new Audio('data:audio/mp3;base64,' + b64);
+    audio.onended = () => {
+      if (vcActive) {
+        vcSetOrb('listening');
+        vcSetStatus('listening', 'LISTENING...');
+      }
+    };
     audio.play().catch(() => {});
   } catch(e) {}
 }
+
 
 // ═══════════════════════════════════════════════════════════════════════════
 // UI HELPERS
@@ -2283,6 +3185,323 @@ async function pollPairStatus() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// VOICE CHAT
+// ═══════════════════════════════════════════════════════════════════════════
+
+let vcWs            = null;
+let vcActive        = false;
+let vcMuted         = false;
+let vcTtsEnabled    = true;
+let vcStreamingLine = null;
+let vcAudioQueue    = [];      // sequential audio queue
+let vcAudioPlaying  = false;   // true while a chunk is playing
+let _currentVcAudio = null;  // track currently playing audio element
+
+function toggleVoiceChat() {
+  if (vcActive) { endVoiceChat(); return; }
+  startVoiceChat();
+}
+
+function startVoiceChat() {
+  if (!ARIA_AUTH) { showToast('Login first'); return; }
+
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const token = ARIA_AUTH.replace('Basic ', '');
+  const sid   = getSessionId() + '_vc';
+  const url   = `${proto}//${location.host}/ws/voice/${sid}?token=${encodeURIComponent(token)}`;
+
+  vcWs = new WebSocket(url);
+
+  vcWs.onopen = () => {
+    vcWs.send(JSON.stringify({ type: 'start_voice_chat' }));
+    vcActive = true;
+    document.getElementById('voice-chat-overlay').classList.add('open');
+    document.getElementById('voice-chat-btn').classList.add('active');
+    document.getElementById('voice-chat-btn').innerHTML = '◉ END';
+    vcSetStatus('idle', 'STARTING...');
+    vcAddLine('sys', 'Voice session started · speak naturally');
+    vcAudioQueue   = [];
+    vcAudioPlaying = false;
+  };
+
+  vcWs.onclose = () => { if (vcActive) _vcCleanup(); };
+  vcWs.onerror = () => { showToast('Voice chat connection failed'); _vcCleanup(); };
+  vcWs.onmessage = (e) => {
+    try { _vcHandleMsg(JSON.parse(e.data)); } catch {}
+  };
+}
+
+function endVoiceChat() {
+  if (vcWs && vcWs.readyState === WebSocket.OPEN) {
+    vcWs.send(JSON.stringify({ type: 'stop_voice_chat' }));
+  }
+  _vcCleanup();
+}
+
+function _vcCleanup() {
+  vcActive       = false;
+  vcAudioQueue   = [];
+  vcAudioPlaying = false;
+  if (vcWs) { try { vcWs.close(); } catch {} vcWs = null; }
+  document.getElementById('voice-chat-overlay').classList.remove('open');
+  document.getElementById('voice-chat-btn').classList.remove('active');
+  document.getElementById('voice-chat-btn').innerHTML = '◉ VOICE';
+  vcSetOrb('idle');
+  vcSetStatus('idle', 'READY');
+  vcStreamingLine = null;
+}
+
+// ── Sequential audio queue ─────────────────────────────────────────────────
+// Plays MP3 chunks one at a time in the order they arrive.
+// Prevents overlapping audio from concurrent TTS tasks on the server.
+
+function _vcEnqueueAudio(b64) {
+  vcAudioQueue.push(b64);
+  if (!vcAudioPlaying) _vcPlayNext();
+}
+
+function _vcPlayNext() {
+  if (vcAudioQueue.length === 0) {
+    vcAudioPlaying  = false;
+    _currentVcAudio = null;
+    if (vcActive) {
+      vcSetOrb('listening');
+      vcSetStatus('listening', 'LISTENING...');
+    }
+    return;
+  }
+
+  vcAudioPlaying = true;
+  const b64 = vcAudioQueue.shift();
+
+  if (!vcTtsEnabled) {
+    _vcPlayNext();
+    return;
+  }
+
+  try {
+    const audio = new Audio('data:audio/mp3;base64,' + b64);
+    _currentVcAudio = audio;
+    audio.onended = () => {
+      _currentVcAudio = null;
+      _vcPlayNext();
+    };
+    audio.onerror = () => {
+      _currentVcAudio = null;
+      _vcPlayNext();
+    };
+    audio.play().catch(() => {
+      _currentVcAudio = null;
+      _vcPlayNext();
+    });
+  } catch {
+    _currentVcAudio = null;
+    _vcPlayNext();
+  }
+}
+
+// ── Interrupt ARIA mid-speech ──────────────────────────────────────────────
+function _vcInterruptAria() {
+  // Guard — if nothing playing, do nothing
+  if (!vcAudioPlaying && vcAudioQueue.length === 0 && !_currentVcAudio) return;
+
+  if (_currentVcAudio) {
+    try {
+      _currentVcAudio.pause();
+      _currentVcAudio.currentTime = 0;
+      _currentVcAudio = null;
+    } catch {}
+  }
+  vcAudioQueue   = [];
+  vcAudioPlaying = false;
+
+  if (vcStreamingLine) {
+    vcStreamingLine.classList.remove('streaming');
+    vcStreamingLine = null;
+  }
+
+  vcSetOrb('listening');
+  vcSetStatus('listening', 'INTERRUPTED...');
+
+  // Tell server to interrupt
+  if (vcWs && vcWs.readyState === WebSocket.OPEN) {
+    vcWs.send(JSON.stringify({ type: 'interrupt' }));
+  }
+}
+
+// ── Update _vcHandleMsg — add interrupt awareness ──────────────────────────
+// Replace the 'interrupted' case and the transcribing block in _vcHandleMsg:
+
+function _vcHandleMsg(data) {
+  switch (data.type) {
+
+    case 'audio': {
+      if (data.data) {
+        vcSetOrb('speaking');
+        vcSetStatus('speaking', 'SPEAKING...');
+        _vcEnqueueAudio(data.data);
+      }
+      break;
+    }
+
+    case 'voice_status': {
+      const s = data.status || '';
+      if (s === 'listening') {
+        if (vcAudioQueue.length === 0 && !vcAudioPlaying) {
+          vcSetOrb('listening');
+          vcSetStatus('listening', 'LISTENING...');
+        }
+      } else if (s === 'transcribing') {
+        // Only interrupt if audio was actually playing
+        const wasPlaying = vcAudioPlaying || vcAudioQueue.length > 0;
+        _vcInterruptAria();
+        if (wasPlaying) {
+          vcAddLine('sys', '⚡ interrupted');
+        }
+        vcSetOrb('thinking');
+        vcSetStatus('thinking', 'PROCESSING...');
+      } else if (s === 'thinking') {
+        vcSetOrb('thinking');
+        vcSetStatus('thinking', 'THINKING...');
+      } else if (s === 'starting') {
+        vcSetOrb('idle');
+        vcSetStatus('idle', 'CONNECTING...');
+      } else if (s === 'ending' || s === 'stopped') {
+        _vcCleanup();
+      }
+      break;
+    }
+
+    case 'transcript': {
+      // Don't call _vcInterruptAria here — transcribing already did it
+      vcAddLine('user', data.text || '');
+      vcSetOrb('thinking');
+      vcSetStatus('thinking', 'THINKING...');
+      break;
+    }
+
+    case 'token':
+  if (currentBubble) {
+    // transition from thinking → typing on first token
+    if (!currentBubble._textSpan) {
+      currentBubble.classList.remove('thinking-state');
+      currentBubble.innerHTML = '';
+      currentBubble.classList.add('typing-cursor');
+      currentBubble._textSpan = document.createElement('span');
+      currentBubble.appendChild(currentBubble._textSpan);
+      // update label
+      const labelEl = currentBubble.closest('.msg')?.querySelector('.msg-label');
+      if (labelEl) {
+        currentBubble._origLabel = labelEl.textContent;
+        currentBubble._labelEl = labelEl;
+        labelEl.textContent = 'ARIA · TYPING ▋';
+        labelEl.style.color = 'var(--green)';
+      }
+    }
+    currentBubble._textSpan.textContent += data.content;
+    scrollToBottom();
+  }
+  break;
+
+    case 'voice_done': {
+      if (vcStreamingLine) {
+        vcStreamingLine.textContent = vcStreamingLine.textContent
+          .replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+        vcStreamingLine.classList.remove('streaming');
+        vcStreamingLine = null;
+      }
+      break;
+    }
+
+    case 'interrupted': {
+      // Server confirmed — do nothing in UI, transcribing already handled it
+      break;
+    }
+
+    case 'error': {
+      vcAudioQueue   = [];
+      vcAudioPlaying = false;
+      vcAddLine('sys', '⚠ ' + (data.message || 'Error'));
+      vcSetOrb('idle');
+      vcSetStatus('idle', 'ERROR');
+      break;
+    }
+
+    case 'pong':
+      break;
+  }
+}
+
+// ── Orb state ──────────────────────────────────────────────────────────────
+
+function vcSetOrb(state) {
+  const orb  = document.getElementById('vc-orb');
+  const icon = document.getElementById('vc-orb-icon');
+  orb.className = state;
+  const icons = {
+    idle:      '◉',
+    listening: '',
+    thinking:  '◈',
+    speaking:  '◎',
+  };
+  icon.textContent = icons[state] ?? '◉';
+}
+
+function vcSetStatus(state, text) {
+  const el = document.getElementById('vc-status-label');
+  el.textContent = text;
+  el.className   = state;
+}
+
+// ── Transcript ─────────────────────────────────────────────────────────────
+
+function vcAddLine(role, text, streaming = false) {
+  const wrap = document.getElementById('vc-transcript-wrap');
+  const placeholder = wrap.querySelector('.vc-line.sys');
+  if (placeholder && placeholder.textContent === 'Voice session will appear here') {
+    placeholder.remove();
+  }
+  const line = document.createElement('div');
+  line.className = `vc-line ${role}` + (streaming ? ' streaming' : '');
+  line.textContent = text;
+  wrap.appendChild(line);
+  _vcScrollTranscript();
+  return line;
+}
+
+function _vcScrollTranscript() {
+  const wrap = document.getElementById('vc-transcript-wrap');
+  wrap.scrollTop = wrap.scrollHeight;
+}
+
+// ── Mute / TTS toggles ─────────────────────────────────────────────────────
+
+function vcToggleMute() {
+  vcMuted = !vcMuted;
+  const btn = document.getElementById('vc-mute-btn');
+  btn.textContent        = vcMuted ? '🔇' : '🎤';
+  btn.style.borderColor  = vcMuted ? 'rgba(255,51,102,0.5)' : '';
+  btn.style.color        = vcMuted ? 'var(--red)' : '';
+  showToast(vcMuted ? 'Mic muted' : 'Mic active');
+  if (vcWs && vcWs.readyState === WebSocket.OPEN) {
+    vcWs.send(JSON.stringify({ type: 'mute', muted: vcMuted }));
+  }
+}
+
+function vcToggleTts() {
+  vcTtsEnabled = !vcTtsEnabled;
+  const btn = document.getElementById('vc-tts-btn');
+  btn.textContent   = vcTtsEnabled ? '🔊' : '🔈';
+  btn.style.opacity = vcTtsEnabled ? '1' : '0.4';
+  showToast(vcTtsEnabled ? 'ARIA voice on' : 'ARIA voice off');
+}
+
+// Close on Escape
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && vcActive) endVoiceChat();
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
 // BOOT
 // ═══════════════════════════════════════════════════════════════════════════
 document.addEventListener('DOMContentLoaded', () => {
@@ -2312,7 +3531,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Init smart scroll detection
   _initScrollDetection();
-
+// Enumerate mic devices (will be blank until permission granted — that's fine)
+  if (navigator.mediaDevices?.enumerateDevices) {
+    refreshMicDevices();
+    // Re-enumerate if devices change (plug/unplug)
+    navigator.mediaDevices.addEventListener('devicechange', refreshMicDevices);
+  }
   // Wire up login enter key
   document.getElementById('l-pass').addEventListener('keydown', e => {
     if (e.key === 'Enter') doLogin();

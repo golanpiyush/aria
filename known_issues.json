@@ -1,0 +1,72 @@
+[
+  {
+    "id": "MEM-001",
+    "priority": "critical",
+    "description": "MemoryMgr returns non-JSON ~80% of turns on 8b model — facts may not persist",
+    "status": "partial-fix",
+    "fix": "Added JSON-only instruction + regex fallback extractor in memory_manager.py"
+  },
+  {
+    "id": "MEM-002",
+    "priority": "critical",
+    "description": "MemoryMgr timeout (was 25s) causes facts like peanut allergy and nicknames to drop silently",
+    "status": "fixed",
+    "fix": "Timeout raised to 40s in memory_manager.py"
+  },
+  {
+    "id": "PROXY-001",
+    "priority": "high",
+    "description": "Hallucinated play_music action fires when song is mentioned in conversation without 'play' verb",
+    "status": "fixed",
+    "fix": "_action_makes_sense() filter + moved to run on final_reply in proxy.py"
+  },
+  {
+    "id": "PROXY-002",
+    "priority": "high",
+    "description": "Feelings question breaks character — ARIA says 'I don't experience emotions like humans do'",
+    "status": "fixed",
+    "fix": "Added feelings/emotions phrases to OBVIOUS_FAILS in proxy.py"
+  },
+  {
+    "id": "IDENT-001",
+    "priority": "critical",
+    "description": "On 'what is your name?' Ollama 8b defaults to 'I'm a language model designed to assist'",
+    "status": "partial-fix",
+    "fix": "Groq inspector catches it via OBVIOUS_FAILS but occasionally bypassed when action tag is present"
+  },
+  {
+    "id": "IDENT-002",
+    "priority": "critical",
+    "description": "Birth year inconsistency — personality.py said 2026, test guide said 2025",
+    "status": "fixed",
+    "fix": "Hardcoded to Feb 26 2025 in personality.py"
+  },
+  {
+    "id": "PLAY-001",
+    "priority": "high",
+    "description": "Play response shows blank visible text — model emits only the action tag with no sentence before it",
+    "status": "fixed",
+    "fix": "Empty visible_text guard in proxy.py injects 'Playing [query].' placeholder"
+  },
+  {
+    "id": "MEM-003",
+    "priority": "medium",
+    "description": "'what do you know about me?' gives incomplete recall — misses roll number, favourite colour, co-creator role",
+    "status": "open",
+    "fix": "Needs dedicated profile retrieval query casting broader semantic net"
+  },
+  {
+    "id": "TTS-001",
+    "priority": "low",
+    "description": "Edge TTS completely broken — 'No audio was received' on all calls. Sections 08-13 blocked.",
+    "status": "open",
+    "fix": "Check edge-tts package version and outbound network proxy"
+  },
+  {
+    "id": "EVOL-001",
+    "priority": "low",
+    "description": "Evolution engine returns non-JSON or 'Nothing to evolve' most cycles on 8b model",
+    "status": "open",
+    "fix": "Consider routing evolution prompt to Groq or simplifying the prompt"
+  }
+]

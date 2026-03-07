@@ -14,6 +14,8 @@ Extra:
   - Conversations stored per-user (private by default)
 """
 
+import re
+
 import chromadb
 from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
 import json
@@ -32,8 +34,8 @@ MEMORY_DIR.mkdir(parents=True, exist_ok=True)
 
 DB_PATH = MEMORY_DIR / "aria_memory.db"
 
-OLLAMA_HOST = "http://127.0.0.1:8001"
-ARIA_MODEL  = "llama3.1:8b-instruct-q4_K_M"
+OLLAMA_HOST = "http://127.0.0.1:11434"
+ARIA_MODEL  = "qwen2.5:7b-instruct-q4_K_M"
 
 # ─── ChromaDB (vector search for conversations + facts) ───────────────────────
 
@@ -79,9 +81,9 @@ def _seed_aria_birth():
                 (
                     "aria",
                     "ARIA became operational for the first time.",
-                    "Born at SSTC Bhilai college lab, built by Piyush Golan and Soniya Singh as a 4th sem AIML mini-project. First conversation in early 2025.",
+                    "Born at SSTC Bhilai college lab, built by Piyush Golan and Soniya Singh as a 4th sem AIML mini-project. First conversation in early 2026.",
                     "milestone",
-                    "2025-02-01T00:00:00+00:00"   # approximate birth date
+                    "2026-01-17T14:38:52+00:00"   # approximate birth date
                 )
             )
             conn.commit()
@@ -361,7 +363,15 @@ def get_pending_messages(username: str) -> list[dict]:
         ).fetchall()
         conn.close()
 
-    return [dict(r) for r in rows]
+    results = []
+    for r in rows:
+        d = dict(r)
+        d["urgent"] = is_urgent_message(d.get("content", ""))
+        results.append(d)
+
+    # Sort urgent messages first
+    results.sort(key=lambda x: (not x["urgent"], x["created_at"]))
+    return results
 
 
 def mark_messages_delivered(message_ids: list[int]):
@@ -725,3 +735,13 @@ def clear_memory():
         conn.commit()
         conn.close()
     print("[Memory] All memory cleared.")
+
+
+_URGENT_PATTERN = re.compile(
+    r"\b(urgent|asap|immediately|emergency|critical|right now|important|"
+    r"as soon as|don't forget|must tell|need to know)\b",
+    re.I
+)
+
+def is_urgent_message(content: str) -> bool:
+    return bool(_URGENT_PATTERN.search(content))

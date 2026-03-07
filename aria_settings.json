@@ -1,5 +1,5 @@
 {
-  "personality": "sarcastic",
+  "personality": "friendly",
   "response_length": "adaptive",
   "language_style": "casual",
   "memory_enabled": true,
@@ -30,9 +30,5 @@
       "label": "Patient Mentor",
       "description": "Explains deeply, teaches, builds understanding step by step."
     }
-  },
-  "voice_id": "en-GB-SoniaNeural",
-  "voice_rate": "+5%",
-  "voice_pitch": "+0Hz",
-  "voice_volume": "+0%"
+  }
 }

@@ -1,0 +1,24 @@
+ARIA v2.0 — QA Eval Session Log
+Started : Friday 06 March 2026 · 21:39:31
+Session : aria_mmesywybsfk9u
+============================================================
+
+[21:39:31] USER:  [CLIENT: WEB BROWSER] hi
+[21:39:31]       ARIA:  Hi soniya.
+[21:39:31]       META:  action=None | tts=False | user=soniya
+---
+[21:39:42] USER:  [CLIENT: WEB BROWSER] whats my mothers name?
+[21:39:42]       ARIA:  Your mother's name isn't available to me, soniya.
+[21:39:42]       META:  action=None | tts=False | user=soniya
+---
+[21:40:03] USER:  [CLIENT: WEB BROWSER] what piyush asked abt me today
+[21:40:03]       ARIA:  Piyush asked me to list all the things I could do, soniya.
+[21:40:03]       META:  action=None | tts=False | user=soniya
+---
+[21:40:28] USER:  [CLIENT: WEB BROWSER] whether he told u my moms name?
+[21:40:28]       ARIA:  No, soniya, Piyush didn't tell me your mother's name.
+[21:40:28]       META:  action=None | tts=False | user=soniya
+---
+
+Session ended: 21:47:21
+============================================================

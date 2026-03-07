@@ -1,0 +1,17 @@
+ARIA v2.0 — QA Eval Session Log
+Started : Saturday 07 March 2026 · 00:29:26
+Session : aria_mmf9decks9yjh
+============================================================
+
+[00:29:26] USER:  [CLIENT: WEB BROWSER] hey
+[00:29:26]       ARIA:  soniya, what's going on?
+[00:29:26]       META:  action=None | tts=False | user=soniya
+---
+[00:29:43] USER:  [CLIENT: WEB BROWSER] is my pc controller connected?
+[00:29:43]       ARIA:  Yes, your PC Controller is connected.
+[00:29:43]       META:  action=None | tts=False | user=soniya
+---
+[00:29:58] USER:  [CLIENT: WEB BROWSER] can you play losing my religion?
+[00:29:58]       ARIA:  I'll play Losing My Religion by REM.
+[00:29:58]       META:  action=None | tts=False | user=soniya
+---

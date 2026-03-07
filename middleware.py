@@ -1,56 +1,94 @@
-import os
+"""
+ARIA Auth Middleware
+====================
+Reads Basic Auth, validates against auth.json,
+injects request.state.username and request.state.role.
+Allows /public/* and /health unauthenticated.
+"""
+
 import base64
-import secrets
-from dotenv import load_dotenv
+import json
+from pathlib import Path
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.requests import Request as StarletteRequest
-from starlette.responses import Response
+from starlette.requests import Request
+from starlette.responses import Response, JSONResponse
 
-load_dotenv()
+_AUTH_FILE = Path(__file__).parent / "auth.json"
 
-# Read env
-ARIA_USERS = [
-    u.strip().lower()
-    for u in os.environ.get("ARIA_USER", "aria").split(",")
-]
+PUBLIC_PATHS = {
+    "/health",
+    "/public/chat",
+    "/public/status",
+    "/public/demo",
+    "/",
+    "/bg.mp4",
+}
 
-ARIA_PASSWORD = os.environ.get("ARIA_PASS", "changeme")
+PUBLIC_PREFIXES = (
+    "/static",
+    "/ws",
+    "/public",
+    "/eval",
+    "/memory",
+    "/timeline",
+    "/debug",
+)
 
-# Paths that are always public (no auth required)
-_PUBLIC_PATHS = {"/", "/favicon.ico"}
+def _load_auth() -> dict:
+    try:
+        with open(_AUTH_FILE) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+def _parse_basic(header: str) -> tuple[str, str]:
+    try:
+        decoded = base64.b64decode(header[6:]).decode()
+        username, _, password = decoded.partition(":")
+        return username.strip().lower(), password
+    except Exception:
+        return "", ""
 
 class AuthMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: StarletteRequest, call_next):
-        # Skip WebSocket auth (handled separately)
-        if request.url.path.startswith("/ws"):
+    async def dispatch(self, request: Request, call_next):
+        path = request.url.path
+
+        # Always allow public paths and websocket upgrades
+        if path in PUBLIC_PATHS or any(path.startswith(p) for p in PUBLIC_PREFIXES):
+            request.state.username = "guest"
+            request.state.role     = "guest"
             return await call_next(request)
 
-        # Serve index.html and favicon freely so the JS login screen
-        # can load before any credentials are entered
-        if request.url.path in _PUBLIC_PATHS and request.method == "GET":
-            return await call_next(request)
+        auth_header = request.headers.get("Authorization", "")
 
-        auth = request.headers.get("Authorization", "")
+         # No auth header — reject silently (no WWW-Authenticate header = no browser popup)
+        if not auth_header.startswith("Basic "):
+            return JSONResponse(
+                {"error": "Authentication required"},
+                status_code=401,
+            )
 
-        if auth.startswith("Basic "):
-            try:
-                decoded = base64.b64decode(auth[6:]).decode()
-                username, password = decoded.split(":", 1)
+        username, password = _parse_basic(auth_header)
+        auth = _load_auth()
+        user_entry = auth.get(username)
 
-                valid_user = username.lower() in ARIA_USERS
-                valid_pass = secrets.compare_digest(
-                    password.encode(),
-                    ARIA_PASSWORD.encode()
-                )
+        # Legacy format: {"piyush": "password"}
+        if isinstance(user_entry, str):
+            if user_entry != password:
+                return JSONResponse({"error": "Invalid credentials"}, status_code=401)
+            role = "builder" if username in ("piyush", "soniya") else "guest"
 
-                if valid_user and valid_pass:
-                    return await call_next(request)
+        # New format: {"piyush": {"password": "...", "role": "builder"}}
+        elif isinstance(user_entry, dict):
+            stored_pw = user_entry.get("password", "")
+            # Guest role: empty password allowed
+            if stored_pw and stored_pw != password:
+                return JSONResponse({"error": "Invalid credentials"}, status_code=401)
+            role = user_entry.get("role", "guest")
 
-            except Exception:
-                pass
+        else:
+            return JSONResponse({"error": "Invalid credentials"}, status_code=401)
 
-        # Return 401 with NO WWW-Authenticate header.
-        # Omitting that header is what prevents the browser from
-        # showing its own native username/password popup dialog.
-        # The JS login screen handles authentication instead.
-        return Response("Unauthorized", status_code=401)
+        request.state.username = username
+        request.state.role     = role
+        return await call_next(request)

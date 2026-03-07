@@ -1,0 +1,11 @@
+{
+  "complaints": [
+    {
+      "habit_key": "smoking",
+      "delivered_at": "2026-03-07T12:25:26.932169+00:00",
+      "acknowledged": false,
+      "tier": "casual",
+      "angle": "eyeroll"
+    }
+  ]
+}

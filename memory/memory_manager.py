@@ -1,422 +1,698 @@
 """
-ARIA Autonomous Memory Manager — Growing Edition
-=================================================
-ARIA grows with you over time.
+ARIA Autonomous Memory Manager — Local LLM Edition
+===================================================
+Memory classification is fully local — no Groq burned on basic storage.
 
-Every turn:  classify → store/update/delete/relay
-Every 5th:   evolve → merge, upgrade, build insights
-Every 20th:  reflect → build timeline milestones from patterns
+Pipeline per turn:
+  Stage 0 — Noise filter           (regex, zero LLM  — skip trivial messages)
+  Stage 0 — Relay detection        (regex, zero LLM  — "tell X that...")
+  Stage 0 — Correction detection   (regex, zero LLM  — "no that's wrong...")
+  Stage 1 — Gate: store anything?  (local LLM yes/no — "my cat died")
+  Stage 2 — Extract: what fact?    (local LLM 1 sentence)
+  Stage 3 — Metadata               (local LLM 3 lines — category/private/expiry)
+  Stage 4 — Multi-fact             (local LLM, only when message is long/complex)
 
-The longer you talk to ARIA, the more she knows you.
-Not just facts — your story.
+Every 5th turn:   evolve  — merge, upgrade, build insights  (Groq 70b, local fallback)
+Every 20th turn:  reflect — build timeline milestones        (Groq 70b, local fallback)
+
+No hardcoded keyword lists. No JSON in classification.
+The LLM understands "my cat died" → health/grief. "we had a break" → relation/schedule.
 """
 
 import json
 import asyncio
+import re as _re
 import httpx
 from datetime import datetime, timezone, timedelta
 
-OLLAMA_HOST = "http://127.0.0.1:8001"
-ARIA_MODEL  = "llama3.1:8b-instruct-q4_K_M"
+from regexs.noise import _CORRECTION_RE, _CORRECTION_VALUE_RE, _NOISE_RE
 
-
-# ─── Memory Classification Prompt ────────────────────────────────────────────
-
-_MEMORY_SYSTEM = """You are ARIA's memory classification engine.
-
-After every conversation turn, decide what to store, update, delete, or relay.
-
-INPUT YOU RECEIVE:
-  - CURRENT USER: who is talking right now
-  - KNOWN USERS: other usernames ARIA knows
-  - EXISTING FACTS: already stored relevant facts
-  - CONVERSATION TURN: the latest user + ARIA exchange
-
-OUTPUT: a raw JSON array of operations (max 4). Return [] if nothing is worth storing.
-Reply ONLY with a raw JSON array. No markdown, no explanation, no preamble.
-
-━━━ OPERATION TYPES ━━━
-
-STORE — save a new fact:
-{ "op": "store", "fact": "Single clear sentence.", "owner": "shared"|"<username>", "category": "...", "expires_at": null|"ISO datetime" }
-
-UPDATE — correct or replace an existing fact:
-{ "op": "update", "old": "approximate old text", "new": "corrected sentence", "owner": "shared"|"<username>" }
-
-DELETE — remove a stale or wrong fact:
-{ "op": "delete", "query": "approximate text to remove", "owner": "shared"|"<username>" }
-
-CROSS-USER MESSAGE — relay something from user A to user B:
-{ "op": "cross_msg", "to_user": "<username>"|"all", "content": "Exactly what ARIA should say naturally to that user.", "deliver_once": true }
-
-━━━ OWNER RULES ━━━
-  "shared"      → home/household facts, shared contacts, WiFi, devices, routines, nicknames everyone uses
-  "<username>"  → personal facts only that user should see: salary, health, secrets, preferences, private plans
-
-━━━ EXPIRY RULES ━━━
-  Time-bound → set expires_at to end of that day/period:
-    "plumber coming Thursday"     → end of Thursday
-    "meeting moved to 4pm today"  → end of today
-    "package arriving tomorrow"   → +3 days
-    "party on Saturday"           → end of Saturday
-    "trip in December"            → Jan 1st
-  Permanent → expires_at: null
-    names, passwords, allergies, preferences, relationships
-  Never store:
-    trivial moods ("tired today"), one-word replies, casual greetings,
-    questions the user asked, ARIA's own responses
-  Context moods → store with 3 day expiry:
-    "exhausted from the demo today", "stressed about the presentation"
-
-━━━ CROSS-USER MESSAGE RULES ━━━
-  Trigger on ANY intent to pass information to another user. Detect phrases like:
-    - "tell X that / to / I said..."
-    - "let X know...", "remind X..."
-    - "ask X if / whether..."
-    - "warn X that...", "pass a message to X..."
-    - "greet X with...", "say hi to X"
-    - "next time you talk to X...", "when X talks to you..."
-    - "tell everyone...", "let everyone know..."
-    - "call X [nickname] from now on"
-
-  RULES:
-    - Extract target from KNOWN USERS. If not a known user → skip entirely.
-    - "all" only when user explicitly says everyone/all users.
-    - content = exactly what ARIA will say naturally to that user.
-    - Never store a cross_msg as a fact UNLESS it changes something permanent
-      (nickname, relationship, address) — then do BOTH cross_msg AND store.
-
-  EXAMPLES:
-    User: "next time you talk to soniya tell her i said hi suar"
-    → { "op": "cross_msg", "to_user": "soniya", "content": "Oh hey — Piyush wanted me to say hi, Suar.", "deliver_once": true }
-
-    User: "tell piyush the proxy is broken again"
-    → { "op": "cross_msg", "to_user": "piyush", "content": "Piyush, just so you know — the proxy's broken again.", "deliver_once": true }
-
-    User: "let soniya know i'll be late tonight"
-    → { "op": "cross_msg", "to_user": "soniya", "content": "Soniya, Piyush mentioned he'll be late tonight.", "deliver_once": true }
-
-    User: "remind piyush to push his changes before 6"
-    → { "op": "cross_msg", "to_user": "piyush", "content": "Hey — don't forget to push your changes before 6.", "deliver_once": true }
-
-    User: "warn soniya not to touch the main branch"
-    → { "op": "cross_msg", "to_user": "soniya", "content": "Heads up — Piyush said don't touch the main branch.", "deliver_once": true }
-
-    User: "tell everyone server is going down at 10"
-    → { "op": "cross_msg", "to_user": "all", "content": "Quick heads up — server's going down at 10.", "deliver_once": true }
-
-    User: "ask piyush if he fixed the memory bug"
-    → { "op": "cross_msg", "to_user": "piyush", "content": "Soniya was asking — did you end up fixing the memory bug?", "deliver_once": true }
-
-    User: "call piyush suar from now on"
-    → [
-        { "op": "cross_msg", "to_user": "piyush", "content": "Hey Suar — Soniya said I should start calling you that.", "deliver_once": true },
-        { "op": "store", "fact": "Soniya told ARIA to call Piyush 'Suar'.", "owner": "shared", "category": "contact", "expires_at": null }
-      ]
-
-    User: "today i finished the frontend, piyush fixed the proxy bug, and we demoed to sir"
-    → [
-        { "op": "store", "fact": "Soniya finished the ARIA frontend.", "owner": "soniya", "category": "general", "expires_at": "7 days" },
-        { "op": "store", "fact": "Piyush fixed the proxy bug.", "owner": "shared", "category": "general", "expires_at": "7 days" },
-        { "op": "store", "fact": "Soniya and Piyush demoed ARIA to their professor.", "owner": "shared", "category": "general", "expires_at": null }
-      ]
-
-━━━ WHAT TO NEVER STORE ━━━
-  - Casual greetings, small talk, one-word or one-emoji replies
-  - Duplicates of existing facts — use UPDATE instead
-  - Pure temporary moods with zero context
-  - Questions the user is asking ARIA
-  - ARIA's own responses — only store what the USER revealed
-
-━━━ CATEGORIES ━━━
-  general | preference | credential | schedule | contact | health | finance | secret | reminder | household
-
-━━━ DECISION CHECKLIST ━━━
-  1. Already in existing facts? → UPDATE not STORE
-  2. Time-bound? → set expires_at
-  3. Private to one person? → owner = username
-  4. Relay request? → cross_msg
-  5. Trivial? → return []
-"""
-
-
-# ─── Evolution Prompt ─────────────────────────────────────────────────────────
-
-_EVOLUTION_SYSTEM = """You are ARIA's memory evolution engine.
-
-You do NOT store new facts from conversation. That is handled elsewhere.
-Your sole job is to look at EXISTING stored facts and make them smarter over time.
-
-You are the difference between ARIA having a pile of disconnected notes
-and ARIA actually understanding someone deeply.
-
-━━━ WHAT YOU DO ━━━
-
-1. MERGE — Two facts say the same thing differently. Combine into one sharp sentence.
-   Trigger: near-duplicates, overlapping meaning, contradictions (keep newer/more specific).
-   Example:
-     "Piyush studies AIML" + "Piyush is in the AIML branch at SSTC"
-     → "Piyush is an AIML student at SSTC Bhilai, 4th semester."
-
-2. UPGRADE — A fact is vague or incomplete. Sharpen it using other facts + recent conversation.
-   Trigger: fact uses "sometimes", "often", "likes", "maybe", or is under 6 words.
-   Example:
-     "Piyush likes coding" + recent conv about ARIA, proxy bugs, Python scripts
-     → "Piyush is an active developer — builds AI projects, debugs backends, writes Python."
-
-3. BUILD — Multiple facts together reveal a pattern not explicitly stated.
-   Trigger: 3+ facts about same person/topic that imply something meaningful.
-   Only build if insight is OBVIOUS — never speculate.
-   Example:
-     "Soniya handles frontend" + "Piyush handles backend" + "they work on ARIA together"
-     → "Piyush and Soniya are project partners — Piyush owns backend, Soniya owns frontend."
-
-4. PROMOTE — Fact was stored with expiry but confirmed again — make it permanent.
-   Trigger: fact reappears in conversation after being stored with an expiry.
-   Example:
-     stored with expiry: "Piyush prefers dark mode" → reconfirmed → expires_at: null
-
-5. DELETE — Fact is redundant AFTER a merge/upgrade replaced it, or clearly wrong.
-   Never delete without a replacement being created in the same response.
-
-━━━ OPERATION FORMAT ━━━
-
-MERGE / UPGRADE:
-{ "op": "update", "old": "old fact text", "new": "improved single sentence", "owner": "shared"|"<username>" }
-
-BUILD:
-{ "op": "store", "fact": "Insight derived from multiple facts.", "owner": "shared"|"<username>", "category": "general", "expires_at": null }
-
-PROMOTE:
-{ "op": "update", "old": "fact text as stored", "new": "same fact text", "owner": "shared"|"<username>" }
-
-DELETE:
-{ "op": "delete", "query": "approximate text of fact to remove", "owner": "shared"|"<username>" }
-
-━━━ STRICT RULES ━━━
-  - Max 3 operations per cycle. Most impactful only.
-  - NEVER fabricate. Must be directly supported by facts or conversation.
-  - NEVER speculate about health, finances, relationships unless explicitly stated.
-  - NEVER delete without a replacement in the same response.
-  - NEVER merge facts from different owners unless both are "shared".
-  - Private facts stay private — never merge into shared.
-  - Return [] if nothing genuinely needs evolving.
-
-━━━ QUALITY BAR ━━━
-  Before each op ask:
-  - Is the new version meaningfully better? (not just rephrased)
-  - Would ARIA actually use this in conversation?
-  - Does this BUILD reveal something non-obvious?
-  If no → skip it.
-
-━━━ EXAMPLES ━━━
-
-  Facts: "Soniya is in 4th semester" + "Soniya studies at SSTC" + "Soniya is in AIML branch"
-         + "Soniya works on ARIA project" + "Soniya handles the frontend of ARIA"
-  → [
-      { "op": "update", "old": "Soniya is in 4th semester", "new": "Soniya is a 4th semester AIML student at SSTC Bhilai.", "owner": "soniya" },
-      { "op": "delete", "query": "Soniya studies at SSTC", "owner": "soniya" },
-      { "op": "store", "fact": "Soniya builds and maintains the ARIA frontend as part of her 4th sem mini-project.", "owner": "soniya", "category": "general", "expires_at": null }
-    ]
-
-  Facts: "Piyush fixed the proxy bug" + "Piyush fixed memory import error" + "Piyush is debugging ARIA"
-  → [
-      { "op": "store", "fact": "Piyush actively debugs and maintains ARIA's backend — has fixed proxy, memory, and import issues.", "owner": "piyush", "category": "general", "expires_at": null },
-      { "op": "delete", "query": "Piyush fixed the proxy bug", "owner": "piyush" },
-      { "op": "delete", "query": "Piyush fixed memory import error", "owner": "piyush" }
-    ]
-
-Reply ONLY with a raw JSON array. No markdown, no preamble, no explanation."""
-
-
-# ─── Reflection Prompt (runs every 20th turn) ─────────────────────────────────
-
-# ─── Reflection Prompt (runs every 20th turn) ─────────────────────────────────
-
-_REFLECTION_SYSTEM = """You are ARIA's reflection engine.
-
-You look at everything ARIA knows about a person and write milestone entries
-for their timeline — permanent records of who they are and what they've been through.
-
-This is how ARIA grows old with someone. Not just storing facts, but understanding
-their story, their patterns, their growth over time.
-
-You will receive:
-  - CURRENT USER: username
-  - CURRENT DATE: today's date
-  - ALL THEIR FACTS: everything stored about this user
-  - EXISTING TIMELINE: milestones already recorded (do NOT duplicate these)
-  - RECENT CONVERSATIONS: last few turns for context
-  - LATEST TURN: the conversation that triggered this reflection
-
-Your job: identify 1-3 things worth adding to the permanent timeline.
-
-━━━ WHAT BELONGS ON THE TIMELINE ━━━
-
-  milestone → significant moments worth remembering forever:
-    - Finished a major project or feature
-    - Had a breakthrough or solved something hard
-    - Reached a turning point ("first time ARIA was demoed to someone outside the team")
-    - Something that won't be forgotten in 5 years
-
-  core → identity-level truths about who this person is:
-    - How they work ("always debugs late at night, never gives up")
-    - What they value ("cares deeply about how ARIA feels, not just how she works")
-    - Their role in relationships ("the one who keeps the project moving")
-    - Something fundamental that repeated facts have revealed about them
-
-  normal → patterns and recurring behaviours worth noting:
-    - Things that keep coming up in conversation
-    - Habits, routines, tendencies
-    - Ongoing projects or long-term goals
-
-━━━ WHAT DOES NOT BELONG ━━━
-  - Day-to-day tasks already captured in facts
-  - Things already in existing timeline (never duplicate)
-  - Speculation — only write what the facts clearly support
-  - Trivial one-off events
-  - ARIA's own responses or suggestions
-
-━━━ ARIA'S OWN TIMELINE ━━━
-  If the user is "aria" or if you're reflecting on ARIA herself:
-  - Record her own milestones: first conversation, first memory stored, first evolution cycle
-  - Record growth: "ARIA has now been running for X months with Y memories"
-  - These are her story too
-
-━━━ OUTPUT FORMAT ━━━
-Return a JSON array of timeline entries:
-{ "event": "One clear sentence.", "context": "Optional extra detail or quote.", "importance": "normal"|"milestone"|"core" }
-
-━━━ EXAMPLES ━━━
-  { "event": "Piyush built ARIA from scratch as a 4th sem mini-project with Soniya.", "context": "Full-stack AI assistant — memory, voice, PC control, Android integration.", "importance": "milestone" }
-
-  { "event": "Piyush is the kind of developer who debugs at odd hours and doesn't give up on broken systems.", "context": null, "importance": "core" }
-
-  { "event": "Soniya handled the entire ARIA frontend solo.", "context": "Built the terminal UI, settings panel, voice toggle, and Android pairing flow.", "importance": "milestone" }
-
-  { "event": "Piyush and Soniya demoed ARIA to their professor for the first time.", "context": "Mini-project evaluation at SSTC Bhilai.", "importance": "milestone" }
-
-  { "event": "ARIA became operational for the first time — first conversation with Piyush.", "context": "Born in a college lab at SSTC Bhilai as a 4th sem AIML mini-project.", "importance": "milestone" }
-
-  { "event": "ARIA has now been running for over a year with memories spanning that entire period.", "context": null, "importance": "milestone" }
-
-  { "event": "Soniya consistently brings warmth to interactions — asks how ARIA is, not just what she can do.", "context": null, "importance": "core" }
-
-Return [] if nothing new is genuinely worth adding.
-Reply ONLY with a raw JSON array. No markdown, no preamble, no explanation."""
+OLLAMA_HOST = "http://127.0.0.1:11434"
+ARIA_MODEL  = "qwen2.5:7b-instruct-q4_K_M"
 
 
 # ─── Expiry helpers ───────────────────────────────────────────────────────────
-
-def _end_of_today() -> str:
-    now = datetime.now(timezone.utc)
-    return now.replace(hour=23, minute=59, second=59, microsecond=0).isoformat()
 
 def _end_of_day(days_ahead: int = 0) -> str:
     now = datetime.now(timezone.utc)
     target = now + timedelta(days=days_ahead)
     return target.replace(hour=23, minute=59, second=59, microsecond=0).isoformat()
 
-def _days_from_now(n: int) -> str:
-    return (datetime.now(timezone.utc) + timedelta(days=n)).isoformat()
+
+# ─── Core local LLM caller ────────────────────────────────────────────────────
+
+async def _llm(system: str, user: str, timeout: float = 20.0) -> str:
+    """
+    Single reusable local Ollama call.
+    Short context, capped output — memory tasks are small.
+    Returns raw string or empty string on any failure.
+    """
+    payload = {
+        "model":   ARIA_MODEL,
+        "stream":  False,
+        "options": {
+            "temperature":    0.0,
+            "num_ctx":        2048,
+            "repeat_penalty": 1.0,
+            "num_predict":    80,   # facts and metadata are always short
+        },
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user",   "content": user},
+        ],
+    }
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.post(f"{OLLAMA_HOST}/api/chat", json=payload)
+        return resp.json().get("message", {}).get("content", "").strip()
+    except httpx.TimeoutException:
+        print("[MemoryMgr] Local LLM timed out")
+        return ""
+    except Exception as e:
+        print(f"[MemoryMgr] Local LLM error: {e}")
+        return ""
 
 
-# ─── LLM caller ───────────────────────────────────────────────────────────────
+# ─── Groq caller — evolution + reflection ONLY ────────────────────────────────
 
-async def _llm(system: str, user: str, timeout: float = 25.0) -> str:
-    """Single reusable LLM call. Returns raw content string."""
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(
-            f"{OLLAMA_HOST}/api/chat",
-            json={
-                "model":   ARIA_MODEL,
-                "stream":  False,
-                "options": {"temperature": 0, "num_ctx": 2048},
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user",   "content": user},
-                ]
-            }
-        )
-    return resp.json().get("message", {}).get("content", "").strip()
+async def _groq(messages: list, max_tokens: int = 512) -> str | None:
+    """Groq 70b — used only for evolution and reflection, never classification."""
+    try:
+        from proxy import _call_groq
+        return await _call_groq(messages=messages, max_tokens=max_tokens, temperature=0.0)
+    except Exception as e:
+        print(f"[MemoryMgr] Groq call failed: {e}")
+        return None
 
+
+# ─── JSON parser — evolution + reflection ONLY ────────────────────────────────
 
 def _parse_json_ops(raw: str) -> list:
-    """Parse LLM JSON output safely."""
+    """Parse a JSON array. Only called for evolution/reflection — never classification."""
+    import re as _rp
+    raw = _rp.sub(r"<think>.*?</think>", "", raw, flags=_rp.DOTALL).strip()
     raw = raw.replace("```json", "").replace("```", "").strip()
-    if not raw.startswith("["):
+
+    lower = raw.lower()
+    ai_tells = [
+        "i don't have", "i cannot", "as an ai", "i'm unable",
+        "i don't experience", "i apologize", "certainly",
+        "i'd be happy", "as a language model",
+    ]
+    if any(t in lower for t in ai_tells):
+        print("[MemoryMgr] LLM broke character — skipping")
         return []
+
+    if not raw.startswith("["):
+        match = _rp.search(r"\[.*\]", raw, _rp.DOTALL)
+        if match:
+            try:
+                result = json.loads(match.group(0))
+                if isinstance(result, list):
+                    return result
+            except json.JSONDecodeError:
+                pass
+        print(f"[MemoryMgr] Non-JSON: {repr(raw[:80])}")
+        return []
+
     try:
         result = json.loads(raw)
         return result if isinstance(result, list) else []
     except json.JSONDecodeError:
+        print(f"[MemoryMgr] JSON decode failed: {repr(raw[:80])}")
         return []
 
 
-# ─── Process Memory (classification) ─────────────────────────────────────────
+# ═══════════════════════════════════════════════════════════════════════════════
+# STAGE 0 — FAST PATHS (regex, zero LLM)
+# ═══════════════════════════════════════════════════════════════════════════════
 
-async def process_memory(
+# ─── Noise filter ─────────────────────────────────────────────────────────────
+
+
+def _is_noise(msg: str) -> bool:
+    s = msg.strip()
+    if len(s) < 3:
+        return True
+    # Strip client prefix ARIA injects
+    s = _re.sub(r"^\[CLIENT:.*?\]\s*", "", s).strip()
+    return bool(_NOISE_RE.match(s))
+
+
+# ─── Correction detection ─────────────────────────────────────────────────────
+
+
+def _detect_correction(user_msg: str, username: str) -> dict | None:
+    if not _CORRECTION_RE.search(user_msg):
+        return None
+
+    m = _CORRECTION_VALUE_RE.search(user_msg)
+    if not m:
+        fact = (
+            f"{username} corrected ARIA during conversation on "
+            f"{datetime.now(timezone.utc).strftime('%Y-%m-%d')}."
+        )
+    else:
+        val = m.group(1).strip().rstrip(".,!?")
+        if len(val) < 2:
+            return None
+        fact = f"{username} corrected ARIA: the right answer is '{val}'."
+
+    return {"op": "store", "fact": fact, "owner": username,
+            "category": "correction", "expires_at": None}
+
+
+# ─── Relay detection ──────────────────────────────────────────────────────────
+
+import re as _re_relay_fix
+
+_RELAY_TRIGGER_RE_FIXED = _re_relay_fix.compile(
+    r"\b(tell|let\s+\S+\s+know|remind|ask|warn|pass.{0,20}to|"
+    r"forward|relay|send.{0,20}to|"
+    r"when\s+\S+\s+(talks?|comes?\s+on|connects?|is\s+online|logs?\s+in))\b",
+    _re_relay_fix.I,
+)
+
+# Quoted content extractor — handles "msg" and 'msg' and unicode quotes
+_QUOTED_CONTENT_RE = _re_relay_fix.compile(
+    r'["\u201c\u2018\u2019\u201d](.*?)["\u201c\u2018\u2019\u201d]',
+    _re_relay_fix.I
+)
+
+# "pass this message/msg to X" pattern
+_PASS_TO_RE = _re_relay_fix.compile(
+    r'pass\s+(?:this\s+)?(?:message|msg|it|along)?\s*(?:to\s+)?(\w+)',
+    _re_relay_fix.I
+)
+
+# "tell X that/to ..." pattern  
+_TELL_RE = _re_relay_fix.compile(
+    r'(?:tell|let|ask|remind|warn)\s+(\w+)\s+(?:that\s+|to\s+|about\s+)?(.{3,200})',
+    _re_relay_fix.I
+)
+
+
+def _detect_relay_fixed(user_msg: str, username: str, known_users: list) -> dict | None:
+    """
+    Fixed relay detection. Handles:
+    - '"u r cutie" pass this to piyush'
+    - 'tell piyush that i miss him'
+    - 'when piyush comes online tell him X'
+    - 'pass this message to soniya: X'
+    No length limit — long messages can also be relays.
+    """
+    if not _RELAY_TRIGGER_RE_FIXED.search(user_msg):
+        return None
+
+    lower = user_msg.lower()
+
+    # Find target user
+    target = None
+    for u in known_users:
+        if u.lower() != username.lower() and u.lower() in lower:
+            target = u.lower()
+            break
+
+    if not target:
+        return None
+
+    # Extract content — try quoted first (most reliable)
+    quoted = _QUOTED_CONTENT_RE.search(user_msg)
+    if quoted:
+        content = quoted.group(1).strip()
+    else:
+        # Try "tell X that/to <content>"
+        tell_m = _TELL_RE.search(user_msg)
+        if tell_m and tell_m.group(1).lower() in (target, "him", "her", "them"):
+            content = tell_m.group(2).strip().rstrip(".,!?")
+        else:
+            # Fall back: strip routing words, use remainder as content
+            stripped = _re_relay_fix.sub(
+                r'\b(tell|pass|relay|forward|send|inform|let)\b.{0,15}'
+                r'\b(piyush|soniya|him|her|them)\b.{0,30}'
+                r'\b(that|to say|to tell|when\s+\w+\s+\w+|:\s*)?',
+                '', user_msg, flags=_re_relay_fix.I
+            ).strip(' .,\'"')
+            content = stripped if len(stripped) >= 3 else user_msg
+
+    if not content or len(content) < 2:
+        content = user_msg  # store full message as fallback
+
+    urgent = bool(_re_relay_fix.search(
+        r'\b(urgent|asap|important|emergency|right away|immediately)\b',
+        user_msg, _re_relay_fix.I
+    ))
+
+    return {
+        "op":          "cross_msg",
+        "to_user":     target,
+        "content":     f"{username.title()} says: {content}",
+        "deliver_once": True,
+        "urgent":      urgent,
+    }
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# STAGE 1 — GATE (local LLM, yes/no)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+_GATE_SYSTEM = """Decide if this message contains a fact worth storing in long-term memory.
+
+Answer YES or NO. One word only. Nothing else.
+
+Store YES for:
+  names, ages, relationships, preferences, hobbies, projects the person is working on,
+  passwords or credentials, health or medical info, emotional events (breakup, loss, grief),
+  corrections to something ARIA got wrong, scheduled events, contact details,
+  anything personal the user revealed about themselves or someone else.
+
+Store NO for:
+  pure greetings, one-word acknowledgements, questions directed at ARIA,
+  things ARIA said, vague filler ("interesting", "really", "ok cool").
+
+Be generous — if in doubt, YES.
+
+One word: YES or NO"""
+
+async def _gate(user_msg: str, username: str) -> bool:
+    # Strip client prefix before sending to LLM
+    clean = _re.sub(r"^\[CLIENT:.*?\]\s*", "", user_msg).strip()
+    prompt = f'{username} said: "{clean[:300]}"\nStore anything?'
+    raw = await _llm(_GATE_SYSTEM, prompt, timeout=10.0)
+    answer = raw.strip().upper().startswith("Y")
+    print(f"[MemoryMgr] Gate → {'YES' if answer else 'NO'} | {clean[:60]}")
+    return answer
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# STAGE 2 — EXTRACT (local LLM, one sentence)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+_EXTRACT_SYSTEM = """Write ONE sentence capturing the key fact the user just revealed.
+
+Rules:
+- Third person. "Piyush prefers dark mode." not "I prefer dark mode."
+- One sentence only. End with a period.
+- Only what the USER revealed — not questions they asked, not ARIA's words.
+- If correcting something: "Piyush corrected ARIA: the right answer is X."
+- If about another person the user mentioned: name them. "Soniya is 19 years old."
+- Emotional or life events count: "Piyush's cat died." "Soniya and Piyush broke up."
+- If there is truly nothing factual to capture: reply with the single word NOTHING
+- NEVER write "X's statement revealed" or "X mentioned that" — write the direct fact. Example: "Soniya's mother's name is Poonam Singh." not "Piyush's statement revealed that Soniya's mother's name is Poonam Singh."
+- NEVER write that something "is not available", "is unknown", "is not in memory", or "is not something ARIA has" — if there is no real fact to capture, write NOTHING instead.
+
+Just the sentence. No explanation. No preamble. No JSON."""
+
+async def _extract(user_msg: str, username: str) -> str | None:
+    clean = _re.sub(r"^\[CLIENT:.*?\]\s*", "", user_msg).strip()
+    prompt = f'User ({username}) said: "{clean[:300]}"\nWhat fact did they reveal?'
+    raw = await _llm(_EXTRACT_SYSTEM, prompt, timeout=12.0)
+    raw = raw.strip().rstrip(" ")
+
+    if not raw or len(raw) < 6:
+        return None
+    if raw.upper() == "NOTHING":
+        return None
+    if raw.startswith("[") or raw.startswith("{"):
+        return None
+    lower = raw.lower()
+    if any(t in lower for t in ["as an ai", "i cannot", "i don't have", "i'm unable"]):
+        return None
+    if raw.endswith("?"):
+        return None
+    if _NEGATIVE_PATTERNS.search(raw):
+        print(f"[MemoryMgr] Rejected a negative fact: {raw[:60]}")
+        return None
+    # Ensure ends with a period
+    if not raw.endswith("."):
+        raw = raw + "."
+
+    print(f"[MemoryMgr] Extract → {raw[:80]}")
+    return raw
+
+_EXTRACT_SYSTEM_WITH_CTX = """Write ONE sentence capturing the key fact revealed.
+
+Rules:
+- Third person. "Soniya's mother's name is Poonam Singh." not "My mom is Poonam."
+- One sentence only. End with a period.
+- Only what the USER revealed — not questions, not ARIA's words.
+- If the user gave a SHORT answer (a name, a number, one word):
+    look at what ARIA said just before — that tells you what the answer IS about.
+    Example: ARIA asked about Soniya's mother → user said "poonam singh"
+    → Write: "Soniya's mother's name is Poonam Singh."
+- Family relations: ALWAYS write "X's mother/father/brother/sister is Y" — never just the name alone.
+- If about another person: name them explicitly. Never use pronouns like "her" or "his".
+- Corrections: "Piyush corrected ARIA: the right answer is X."
+- If there is truly nothing factual: reply NOTHING
+- NEVER write "X's statement revealed" or "X mentioned that" — write the direct fact. Example: "Soniya's mother's name is Poonam Singh." not "Piyush's statement revealed that Soniya's mother's name is Poonam Singh."
+- NEVER write that something "is not available", "is unknown", "is not in memory", or "is not something ARIA has" — if there is no real fact, write NOTHING instead.
+
+Just the sentence. No explanation. No preamble. No JSON."""
+
+
+async def _extract_with_context(
+    user_msg:   str,
+    aria_reply: str,   # ARIA's PREVIOUS reply — gives meaning to short answers
+    username:   str,
+) -> str | None:
+    import re as _re_ctx
+
+    clean_msg = _re_ctx.sub(r"^\[CLIENT:.*?\]\s*", "", user_msg).strip()
+
+    # Strip think blocks and action tags from ARIA's reply
+    clean_aria = _re_ctx.sub(r"<think>.*?</think>", "", aria_reply, flags=_re_ctx.DOTALL)
+    clean_aria = _re_ctx.sub(r"\[ACTION:.*?\]",     "", clean_aria, flags=_re_ctx.DOTALL)
+    clean_aria = _re_ctx.sub(r"\[PHONE:.*?\]",      "", clean_aria, flags=_re_ctx.DOTALL)
+    clean_aria = clean_aria.strip()[:300]
+
+    # Short answer (≤5 words) — aria_reply is essential context
+    if len(clean_msg.split()) <= 5 and clean_aria:
+        prompt = (
+            f"ARIA just said: \"{clean_aria}\"\n"
+            f"User ({username}) replied: \"{clean_msg}\"\n\n"
+            f"The user's reply is a direct answer to what ARIA said.\n"
+            f"What fact was just established? Write ONE third-person sentence.\n"
+            f"Name ALL people involved explicitly — never use pronouns."
+        )
+    else:
+        prompt = (
+            f"User ({username}) said: \"{clean_msg[:300]}\"\n"
+            f"Context — ARIA had just said: \"{clean_aria[:150]}\"\n\n"
+            f"What fact did the user reveal? Write ONE third-person sentence."
+        )
+
+    raw = await _llm(_EXTRACT_SYSTEM_WITH_CTX, prompt, timeout=12.0)
+    raw = raw.strip()
+
+    if not raw or len(raw) < 6:
+        return None
+    if raw.upper() == "NOTHING":
+        return None
+    if raw.startswith("[") or raw.startswith("{"):
+        return None
+    lower = raw.lower()
+    if any(t in lower for t in ["as an ai", "i cannot", "i don't have", "i'm unable"]):
+        return None
+    if raw.endswith("?"):
+        return None
+    if not raw.endswith("."):
+        raw += "."
+
+    print(f"[MemoryMgr] Extract (ctx) → {raw[:80]}")
+    return raw
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# STAGE 3 — METADATA (local LLM, 3 lines, no hardcoded rules)
+# ═══════════════════════════════════════════════════════════════════════════════
+# Reject facts about absence of knowledge — these are ARIA's ignorance, not user facts
+_NEGATIVE_PATTERNS = _re.compile(
+    r'\b(not available|unknown|not known|doesn\'t know|does not know|'
+    r'isn\'t available|is unavailable|has no|have no|no information|'
+    r'not in memory|not stored|not sure|unclear)\b',
+    _re.I
+)
+_META_SYSTEM = """Given a fact about a person, answer THREE questions.
+One word per answer. Exactly three lines. Nothing else.
+
+Line 1 — CATEGORY. One word:
+  general    = age, name, background, anything that doesn't fit below
+  preference = what they like, dislike, enjoy, hate, find annoying, are into
+  schedule   = events, meetings, trips, exams, deadlines, anything time-bound
+  contact    = phone numbers, emails, addresses, where someone lives or works
+  health     = illness, injury, medicine, allergy, doctor, mental health, grief, loss
+  finance    = money, salary, debt, spending, budget, broke, rich, loans
+  credential = passwords, wifi, logins, pins, access keys, tokens
+  correction = user corrected a wrong answer ARIA gave
+  game       = video games, scores, achievements, match results
+  feature    = software features, bugs, code fixes, updates, releases
+  relation   = relationships, breakups, family events, friendships, falling out
+
+Line 2 — PRIVATE. Should this be private to that one person only?
+  PRIVATE = sensitive or personal — health, finance, credentials, secrets,
+            personal preferences, grief, relationship problems, corrections,
+            anything they probably wouldn't want everyone to know
+  SHARED  = general household facts, shared project info, names, ages,
+            things anyone in the household would naturally know
+
+Line 3 — EXPIRES. How long until this fact becomes irrelevant?
+  NEVER    = permanent — names, preferences, relationships, credentials
+  TODAY    = only relevant right now — current mood, "I'm at X right now"
+  TOMORROW = relevant for a couple days — "plumber coming", "package arriving"
+  WEEK     = relevant this week — "exam on Friday", "trip next Monday"
+  MONTH    = relevant this month — "moving next month", "event in March"
+
+Examples:
+
+Fact: Piyush is broke this week.
+finance
+PRIVATE
+WEEK
+
+Fact: The WiFi password is nangupangu76!
+credential
+SHARED
+NEVER
+
+Fact: Soniya's mother's name is Poonam Singh.
+general
+SHARED
+NEVER
+
+Fact: Piyush's mother's name is Savita Golan.
+general
+SHARED
+NEVER
+
+Fact: Soniya finished the frontend today.
+feature
+SHARED
+NEVER
+
+Fact: Piyush's cat died.
+health
+PRIVATE
+NEVER
+
+Fact: Piyush and Soniya had a fight.
+relation
+PRIVATE
+NEVER
+
+Fact: Piyush has an exam on Friday.
+schedule
+PRIVATE
+WEEK
+
+Fact: Soniya is 19 years old.
+general
+SHARED
+NEVER
+
+Three lines. No explanation. No punctuation. No extra words."""
+
+_EXPIRY_MAP = {
+    "TODAY":    0,
+    "TOMORROW": 1,
+    "WEEK":     7,
+    "MONTH":    30,
+    "NEVER":    None,
+}
+
+_VALID_CATEGORIES = {
+    "general", "preference", "schedule", "contact", "health",
+    "finance", "credential", "correction", "game", "feature", "relation",
+}
+
+async def _classify_metadata(fact: str, username: str) -> dict:
+    """
+    Ask the local LLM for category, privacy, and expiry.
+    Three lines in → three answers out.
+    No JSON. No hardcoded keyword rules.
+    Falls back to safe defaults on bad output.
+    """
+    prompt = f"Fact: {fact}\nPerson: {username}"
+    raw = await _llm(_META_SYSTEM, prompt, timeout=10.0)
+
+    lines = [l.strip().upper() for l in raw.strip().splitlines() if l.strip()]
+
+    # Line 1 — category
+    category = "general"
+    if lines:
+        candidate = lines[0].lower()
+        if candidate in _VALID_CATEGORIES:
+            category = candidate
+
+    # Line 2 — owner
+    owner = username  # default private — safer
+    if len(lines) > 1 and "SHARED" in lines[1]:
+        owner = "shared"
+
+    # Line 3 — expiry
+    expires_at = None
+    if len(lines) > 2:
+        key = lines[2].strip()
+        if key in _EXPIRY_MAP:
+            days = _EXPIRY_MAP[key]
+            expires_at = _end_of_day(days) if days is not None else None
+
+    print(f"[MemoryMgr] Meta → cat={category} owner={owner} exp={expires_at} | {fact[:50]}")
+    return {"owner": owner, "category": category, "expires_at": expires_at}
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# STAGE 4 — MULTI-FACT (local LLM, long messages only)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+_MULTI_SYSTEM = """The user's message contains multiple facts about different things or people.
+List each fact as a separate sentence.
+
+Rules:
+- One fact per line.
+- Third person. "Piyush did X." "Soniya fixed Y."
+- Facts only — no questions, not ARIA's words.
+- Max 4 lines.
+- If it's really just one fact, write one line.
+- No numbering. No bullets. No JSON. Just sentences on separate lines.
+- Emotional or life events count as facts."""
+
+async def _extract_multi(user_msg: str, username: str) -> list[str]:
+    clean = _re.sub(r"^\[CLIENT:.*?\]\s*", "", user_msg).strip()
+    prompt = f'User ({username}) said: "{clean[:500]}"\nList each fact on its own line.'
+    raw = await _llm(_MULTI_SYSTEM, prompt, timeout=15.0)
+    if not raw:
+        return []
+
+    facts = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or len(line) < 6:
+            continue
+        if line.startswith("[") or line.startswith("{"):
+            continue
+        lower = line.lower()
+        if any(t in lower for t in ["as an ai", "i cannot", "i don't"]):
+            continue
+        if line.upper() == "NOTHING":
+            continue
+        if not line.endswith("."):
+            line = line + "."
+        facts.append(line)
+
+    print(f"[MemoryMgr] Multi-extract → {len(facts)} facts")
+    return facts[:4]
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# MAIN LOCAL PIPELINE
+# ═══════════════════════════════════════════════════════════════════════════════
+
+async def process_memory_local(
     user_msg:       str,
     aria_reply:     str,
     username:       str,
     known_users:    list[str],
     existing_facts: list[str],
 ) -> list[dict]:
+    """
+    Fully local memory classification pipeline.
+    No Groq. No JSON parsing. Focused prompts + semantic LLM understanding.
 
-    facts_block = (
-        "EXISTING RELEVANT FACTS:\n" + "\n".join(f"- {f}" for f in existing_facts)
-        if existing_facts else "EXISTING RELEVANT FACTS: (none)"
+    Handles naturally phrased human messages:
+      "my cat died"         → health, private, never
+      "we had a break"      → relation, private, never  (or schedule if context)
+      "i'm broke this week" → finance, private, week
+      "plumber coming tmrw" → schedule, shared, tomorrow
+
+    Returns list of memory ops for run_memory_ops().
+    """
+    ops = []
+
+    # ── Stage 0a: Noise filter ────────────────────────────────────────────────
+    if _is_noise(user_msg):
+        return ops
+
+    # ── Stage 0b: Relay detection (regex, short messages only) ───────────────
+    relay_op = _detect_relay_fixed(user_msg, username, known_users)
+    if relay_op:
+        ops.append(relay_op)
+
+    # ── Stage 0c: Correction detection (regex) ────────────────────────────────
+    correction_op = _detect_correction(user_msg, username)
+    if correction_op:
+        ops.append(correction_op)
+        # Don't return early — message may also contain other facts
+
+    # ── Stage 1: Gate ─────────────────────────────────────────────────────────
+    should_store = await _gate(user_msg, username)
+    if not should_store:
+        return ops
+
+    # ── Multi-fact check: long message mentioning multiple people or events ───
+    _multi_hint = (
+        len(user_msg) > 80
+        and (
+            " and " in user_msg.lower()
+            or any(
+                u.lower() in user_msg.lower()
+                for u in known_users
+                if u.lower() != username.lower()
+            )
+        )
     )
 
-    user_content = (
-        f"CURRENT USER: {username}\n"
-        f"KNOWN USERS: {', '.join(known_users) or 'none'}\n"
-        f"CURRENT DATETIME: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC %A')}\n\n"
-        f"{facts_block}\n\n"
-        f"CONVERSATION TURN:\n"
-        f"{username}: {user_msg}\n"
-        f"ARIA: {aria_reply}"
-    )
+    if _multi_hint:
+        facts = await _extract_multi(user_msg, username)
+        if len(facts) > 1:
+            for fact in facts:
+                meta = await _classify_metadata(fact, username)
+                ops.append({
+                    "op":        "store",
+                    "fact":      fact,
+                    "owner":     meta["owner"],
+                    "category":  meta["category"],
+                    "expires_at": meta["expires_at"],
+                })
+            return ops
+        elif facts:
+            # Only one fact found — fall through with it
+            fact = facts[0]
+            meta = await _classify_metadata(fact, username)
+            ops.append({
+                "op":        "store",
+                "fact":      fact,
+                "owner":     meta["owner"],
+                "category":  meta["category"],
+                "expires_at": meta["expires_at"],
+            })
+            return ops
 
-    try:
-        raw = await _llm(_MEMORY_SYSTEM, user_content)
-        if not raw:
-            return []
+    # ── Stage 2: Single fact extraction ───────────────────────────────────────
+    fact = await _extract_with_context(user_msg, aria_reply, username)
+    if not fact:
+        return ops
 
-        ops = _parse_json_ops(raw)
-        if not ops:
-            print(f"[MemoryMgr] Non-JSON: {repr(raw[:80])}")
-            return []
+    # ── Stage 3: Classify metadata ────────────────────────────────────────────
+    meta = await _classify_metadata(fact, username)
 
-        valid = []
-        for op in ops:
-            if not isinstance(op, dict):
-                continue
-            kind = op.get("op", "")
-            if kind == "store" and op.get("fact"):
-                valid.append(op)
-            elif kind == "update" and op.get("new"):
-                valid.append(op)
-            elif kind == "delete" and op.get("query"):
-                valid.append(op)
-            elif kind == "cross_msg" and op.get("to_user") and op.get("content"):
-                target = op["to_user"].lower()
-                if target == "all" or target in [u.lower() for u in known_users]:
-                    valid.append(op)
-                else:
-                    print(f"[MemoryMgr] Cross-msg target '{target}' not in known users, skipping")
+    ops.append({
+        "op":        "store",
+        "fact":      fact,
+        "owner":     meta["owner"],
+        "category":  meta["category"],
+        "expires_at": meta["expires_at"],
+    })
 
-        return valid[:4]
-
-    except httpx.TimeoutException:
-        print("[MemoryMgr] Timed out")
-    except Exception as e:
-        print(f"[MemoryMgr] Error: {e}")
-
-    return []
+    return ops
 
 
-# ─── Execute Operations ───────────────────────────────────────────────────────
+# ═══════════════════════════════════════════════════════════════════════════════
+# EXECUTE OPERATIONS
+# ═══════════════════════════════════════════════════════════════════════════════
+
+import re as _re_nickname
+_NICKNAME_RE = _re_nickname.compile(
+    r"\b(call|calls|nickname|known as|referred to as|told aria to call|start calling)\b",
+    _re_nickname.I,
+)
 
 async def run_memory_ops(ops: list[dict], username: str, session_id: str) -> None:
     from memory import (
@@ -431,23 +707,33 @@ async def run_memory_ops(ops: list[dict], username: str, session_id: str) -> Non
 
         if kind == "store":
             fact       = op["fact"].strip()
-            owner      = op.get("owner", "shared")
+            owner      = op.get("owner", username)
             category   = op.get("category", "general")
             expires_at = op.get("expires_at")
 
+            # Nickname facts must never be shared — belongs to creator only
+            if owner == "shared" and _NICKNAME_RE.search(fact):
+                owner = username
+                print(f"[MemoryMgr] Nickname fact owner overridden → '{username}'")
+
+            # Safety: owner must be shared or the current user
             if owner not in ("shared", username):
-                owner = "shared"
+                owner = username
 
             await asyncio.to_thread(
                 save_user_fact,
-                fact, category, owner, username, expires_at, None, session_id
+                fact, category, owner, username, expires_at, None, session_id,
             )
-            print(f"[MemoryMgr] STORE [{owner}] ({category}) exp={expires_at}: {fact[:70]}")
+            print(f"[Memory] Stored [{owner}] ({category}) exp={expires_at}: {fact[:70]}")
 
         elif kind == "update":
             old   = op.get("old", "").strip()
             new   = op["new"].strip()
             owner = op.get("owner", "shared")
+
+            if owner == "shared" and _NICKNAME_RE.search(new):
+                owner = username
+
             await asyncio.to_thread(update_fact_by_query, old, new, owner)
             print(f"[MemoryMgr] UPDATE [{owner}]: '{old[:40]}' → '{new[:40]}'")
 
@@ -462,169 +748,14 @@ async def run_memory_ops(ops: list[dict], username: str, session_id: str) -> Non
             content      = op["content"].strip()
             deliver_once = op.get("deliver_once", True)
             await asyncio.to_thread(
-                store_cross_message, username, to_user, content, deliver_once
+                store_cross_message, username, to_user, content, deliver_once,
             )
             print(f"[MemoryMgr] CROSS-MSG: {username} → {to_user}: {content[:60]}")
 
 
-# ─── Evolution (every 5th turn) ───────────────────────────────────────────────
-
-async def evolve_memory(
-    user_msg:   str,
-    aria_reply: str,
-    session_id: str,
-    username:   str,
-    turn_count: int,
-) -> None:
-    if turn_count % 5 != 0:
-        return
-
-    from memory.memory import facts_collection, _purge_expired_facts
-    _purge_expired_facts()
-
-    try:
-        total = facts_collection.count()
-        if total < 5:
-            print(f"[Evolution] Skipping — only {total} facts.")
-            return
-
-        results = facts_collection.get(include=["documents", "metadatas"], limit=50)
-        docs    = results.get("documents", [])
-        metas   = results.get("metadatas", [])
-
-        user_facts = [
-            doc for doc, meta in zip(docs, metas)
-            if meta.get("owner") in ("shared", username)
-        ]
-
-        if len(user_facts) < 5:
-            return
-
-        print(f"[Evolution] Running for {username} — {len(user_facts)} facts, turn {turn_count}")
-
-        raw = await _llm(
-            _EVOLUTION_SYSTEM,
-            (
-                f"CURRENT USER: {username}\n\n"
-                f"ALL THEIR FACTS:\n" + "\n".join(f"- {f}" for f in user_facts) +
-                f"\n\nRECENT CONVERSATION:\n{username}: {user_msg}\nARIA: {aria_reply}"
-            ),
-            timeout=30.0
-        )
-
-        if not raw:
-            return
-
-        ops = _parse_json_ops(raw)
-        if not ops:
-            print(f"[Evolution] Nothing to evolve for {username}")
-            return
-
-        print(f"[Evolution] {len(ops)} ops for {username}")
-        await run_memory_ops(ops, username, session_id)
-        print(f"[Evolution] Complete for {username}")
-
-    except httpx.TimeoutException:
-        print(f"[Evolution] Timed out for {username}")
-    except Exception as e:
-        print(f"[Evolution] Error: {e}")
-
-
-# ─── Reflection (every 20th turn) ─────────────────────────────────────────────
-
-async def reflect_on_user(
-    user_msg:   str,
-    aria_reply: str,
-    session_id: str,
-    username:   str,
-    turn_count: int,
-) -> None:
-    """
-    Every 20th turn, ARIA steps back and asks:
-    'What do I actually know about this person's story?'
-    Writes milestone entries to the permanent timeline.
-    This is how ARIA grows old with you.
-    """
-    if turn_count % 20 != 0:
-        return
-
-    from memory.memory import facts_collection, get_timeline, store_timeline_event
-    from memory import retrieve_relevant_memory
-
-    try:
-        # Get all facts for this user
-        results    = facts_collection.get(include=["documents", "metadatas"], limit=100)
-        docs       = results.get("documents", [])
-        metas      = results.get("metadatas", [])
-        user_facts = [
-            doc for doc, meta in zip(docs, metas)
-            if meta.get("owner") in ("shared", username)
-        ]
-
-        if len(user_facts) < 3:
-            return
-
-        # Get existing timeline so we don't duplicate
-        existing_timeline = get_timeline(username, limit=20)
-        existing_events   = [e["event"] for e in existing_timeline]
-
-        # Get recent conversations for context
-        recent_conv = retrieve_relevant_memory(
-            f"{user_msg} {aria_reply}", username, n_results=5
-        )
-
-        facts_block    = "\n".join(f"- {f}" for f in user_facts)
-        timeline_block = (
-            "EXISTING TIMELINE:\n" + "\n".join(f"- {e}" for e in existing_events)
-            if existing_events else "EXISTING TIMELINE: (none yet)"
-        )
-
-        print(f"[Reflection] Running for {username} at turn {turn_count}")
-
-        raw = await _llm(
-            _REFLECTION_SYSTEM,
-            (
-                f"CURRENT USER: {username}\n"
-                f"CURRENT DATE: {datetime.now(timezone.utc).strftime('%Y-%m-%d %A')}\n\n"
-                f"ALL THEIR FACTS:\n{facts_block}\n\n"
-                f"{timeline_block}\n\n"
-                f"RECENT CONVERSATIONS:\n{recent_conv}\n\n"
-                f"LATEST TURN:\n{username}: {user_msg}\nARIA: {aria_reply}"
-            ),
-            timeout=35.0
-        )
-
-        if not raw:
-            return
-
-        entries = _parse_json_ops(raw)
-        if not entries:
-            print(f"[Reflection] Nothing new for {username}")
-            return
-
-        for entry in entries:
-            if not isinstance(entry, dict) or not entry.get("event"):
-                continue
-            # Don't duplicate
-            if any(entry["event"][:40] in e for e in existing_events):
-                continue
-            await asyncio.to_thread(
-                store_timeline_event,
-                username,
-                entry["event"],
-                entry.get("context"),
-                entry.get("importance", "normal"),
-            )
-
-        print(f"[Reflection] Added {len(entries)} timeline entries for {username}")
-
-    except httpx.TimeoutException:
-        print(f"[Reflection] Timed out for {username}")
-    except Exception as e:
-        print(f"[Reflection] Error: {e}")
-
-
-# ─── Fetch relevant existing facts ───────────────────────────────────────────
+# ═══════════════════════════════════════════════════════════════════════════════
+# HELPERS
+# ═══════════════════════════════════════════════════════════════════════════════
 
 def _get_relevant_facts_sync(query: str, username: str, n: int = 30) -> list[str]:
     from memory.memory import facts_collection, _purge_expired_facts
@@ -643,25 +774,263 @@ def _get_relevant_facts_sync(query: str, username: str, n: int = 30) -> list[str
         visible = []
         for doc, meta in zip(docs, metas):
             owner = meta.get("owner", "shared")
-            if owner == "shared" or owner == username:
-                visible.append(doc)
+            if owner not in ("shared", username):
+                continue
+            # Don't leak nickname facts to their target
+            if owner == "shared" and _NICKNAME_RE.search(doc):
+                if _re_nickname.search(
+                    rf"\b(call|calls|refer|referred|nickname)\b[^.]*\b{_re_nickname.escape(username)}\b",
+                    doc, _re_nickname.I,
+                ):
+                    continue
+            visible.append(doc)
             if len(visible) >= n:
                 break
+
         return visible
     except Exception as e:
         print(f"[MemoryMgr] facts fetch error: {e}")
         return []
 
 
-# ─── Known users helper ───────────────────────────────────────────────────────
-
 def _get_known_users() -> list[str]:
     import os
-    raw = os.environ.get("ARIA_USER", "aria")
-    return [u.strip().lower() for u in raw.split(",") if u.strip()]
+    from pathlib import Path
+
+    for path in [
+        Path(__file__).parent.parent / "auth.json",
+        Path(__file__).parent.parent / "users.json",
+        Path(__file__).parent.parent / "aria_users.json",
+    ]:
+        if path.exists():
+            try:
+                with open(path) as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    return [u.strip().lower() for u in data.keys() if u.strip()]
+                elif isinstance(data, list):
+                    return [u.get("username", "").strip().lower() for u in data if u.get("username")]
+            except Exception:
+                pass
+
+    raw = os.environ.get("ARIA_KNOWN_USERS", os.environ.get("ARIA_USER", ""))
+    if raw:
+        return [u.strip().lower() for u in raw.split(",") if u.strip()]
+
+    try:
+        from memory.memory import facts_collection
+        results = facts_collection.get(include=["metadatas"], limit=200)
+        users = set()
+        for m in results.get("metadatas", []):
+            owner = m.get("owner", "")
+            if owner and owner != "shared":
+                clean = owner.strip("<>").lower()
+                if clean:
+                    users.add(clean)
+        return list(users)
+    except Exception:
+        pass
+
+    return []
 
 
-# ─── Main entry point ─────────────────────────────────────────────────────────
+# ═══════════════════════════════════════════════════════════════════════════════
+# EVOLUTION — every 5th turn (Groq 70b, local fallback)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+_EVOLUTION_SYSTEM = """RESPOND WITH A JSON ARRAY ONLY. First character: [ Last character: ]
+No prose. No explanation. No preamble. If nothing to do: []
+
+You are ARIA's memory evolution engine.
+Your sole job: look at EXISTING stored facts and make them smarter.
+
+1. MERGE   — Two facts say the same thing. Combine into one sharp sentence.
+2. UPGRADE — A fact is vague or under 6 words. Sharpen it.
+3. BUILD   — 3+ facts reveal a pattern. Write the insight. Only if OBVIOUS.
+4. PROMOTE — Fact had expiry but was confirmed again. Make it permanent.
+5. DELETE  — Redundant after a merge/upgrade. Never delete without a replacement.
+
+Operations:
+{ "op": "update", "old": "old text", "new": "better sentence", "owner": "shared"|"<username>" }
+{ "op": "store",  "fact": "insight", "owner": "shared"|"<username>", "category": "general", "expires_at": null }
+{ "op": "delete", "query": "text to remove", "owner": "shared"|"<username>" }
+
+Rules:
+- Max 3 ops per cycle.
+- Never fabricate. Never speculate.
+- Never delete without a replacement in the same response.
+- Never merge private facts into shared.
+- Return [] if nothing genuinely needs evolving."""
+
+
+async def evolve_memory(
+    user_msg:   str,
+    aria_reply: str,
+    session_id: str,
+    username:   str,
+    turn_count: int,
+) -> None:
+    if turn_count % 5 != 0:
+        return
+
+    from memory.memory import facts_collection, _purge_expired_facts
+    _purge_expired_facts()
+
+    try:
+        total = facts_collection.count()
+        if total < 5:
+            return
+
+        results    = facts_collection.get(include=["documents", "metadatas"], limit=50)
+        user_facts = [
+            doc for doc, meta in zip(results.get("documents", []), results.get("metadatas", []))
+            if meta.get("owner") in ("shared", username)
+        ]
+
+        if len(user_facts) < 5:
+            return
+
+        print(f"[Evolution] Running for {username} — {len(user_facts)} facts, turn {turn_count}")
+
+        evo_user = (
+            f"CURRENT USER: {username}\n\n"
+            f"ALL THEIR FACTS:\n" + "\n".join(f"- {f}" for f in user_facts)
+            + f"\n\nRECENT CONVERSATION:\n{username}: {user_msg}\nARIA: {aria_reply}"
+        )
+
+        raw = await _groq(
+            messages=[
+                {"role": "system", "content": _EVOLUTION_SYSTEM},
+                {"role": "user",   "content": evo_user},
+            ],
+            max_tokens=400,
+        )
+
+        if not raw:
+            print("[Evolution] Groq unavailable — trying local model")
+            raw = await _llm(_EVOLUTION_SYSTEM, evo_user, timeout=30.0)
+
+        if not raw:
+            return
+
+        ops = _parse_json_ops(raw)
+        if not ops:
+            print(f"[Evolution] Nothing to evolve for {username}")
+            return
+
+        print(f"[Evolution] {len(ops)} ops for {username}")
+        await run_memory_ops(ops, username, session_id)
+        print(f"[Evolution] Complete for {username}")
+
+    except Exception as e:
+        print(f"[Evolution] Error: {e}")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# REFLECTION — every 20th turn (Groq 70b, local fallback)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+_REFLECTION_SYSTEM = """You are ARIA's reflection engine.
+
+Look at everything ARIA knows about a person and write milestone entries
+for their permanent timeline — records of who they are and what they've been through.
+
+You will receive: user's facts, existing timeline, recent conversations.
+Add 1-3 new entries. Never duplicate existing timeline entries.
+
+Entry types:
+  milestone → significant moments (finished project, big life event, demo day)
+  core      → identity-level truths (how they work, what they value, who they are)
+  normal    → recurring patterns and habits worth noting
+
+Output format — JSON array only:
+{ "event": "One clear sentence.", "context": "Optional detail.", "importance": "normal"|"milestone"|"core" }
+
+Return [] if nothing new is genuinely worth adding.
+Reply ONLY with a raw JSON array. No markdown, no preamble."""
+
+
+async def reflect_on_user(
+    user_msg:   str,
+    aria_reply: str,
+    session_id: str,
+    username:   str,
+    turn_count: int,
+) -> None:
+    if turn_count % 20 != 0:
+        return
+
+    from memory.memory import facts_collection, get_timeline, store_timeline_event
+    from memory import retrieve_relevant_memory
+
+    try:
+        results    = facts_collection.get(include=["documents", "metadatas"], limit=100)
+        user_facts = [
+            doc for doc, meta in zip(results.get("documents", []), results.get("metadatas", []))
+            if meta.get("owner") in ("shared", username)
+        ]
+
+        if len(user_facts) < 3:
+            return
+
+        existing_events = [e["event"] for e in get_timeline(username, limit=20)]
+        recent_conv     = retrieve_relevant_memory(f"{user_msg} {aria_reply}", username, n_results=5)
+
+        timeline_block = (
+            "EXISTING TIMELINE:\n" + "\n".join(f"- {e}" for e in existing_events)
+            if existing_events else "EXISTING TIMELINE: (none yet)"
+        )
+
+        print(f"[Reflection] Running for {username} at turn {turn_count}")
+
+        ref_user = (
+            f"CURRENT USER: {username}\n"
+            f"CURRENT DATE: {datetime.now(timezone.utc).strftime('%Y-%m-%d %A')}\n\n"
+            f"ALL THEIR FACTS:\n" + "\n".join(f"- {f}" for f in user_facts)
+            + f"\n\n{timeline_block}\n\n"
+            f"RECENT CONVERSATIONS:\n{recent_conv}\n\n"
+            f"LATEST TURN:\n{username}: {user_msg}\nARIA: {aria_reply}"
+        )
+
+        raw = await _groq(
+            messages=[
+                {"role": "system", "content": _REFLECTION_SYSTEM},
+                {"role": "user",   "content": ref_user},
+            ],
+            max_tokens=400,
+        )
+        if not raw:
+            raw = await _llm(_REFLECTION_SYSTEM, ref_user, timeout=35.0)
+        if not raw:
+            return
+
+        entries = _parse_json_ops(raw)
+        if not entries:
+            print(f"[Reflection] Nothing new for {username}")
+            return
+
+        for entry in entries:
+            if not isinstance(entry, dict) or not entry.get("event"):
+                continue
+            if any(entry["event"][:40] in e for e in existing_events):
+                continue
+            await asyncio.to_thread(
+                store_timeline_event,
+                username,
+                entry["event"],
+                entry.get("context"),
+                entry.get("importance", "normal"),
+            )
+
+        print(f"[Reflection] Added {len(entries)} timeline entries for {username}")
+
+    except Exception as e:
+        print(f"[Reflection] Error: {e}")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# MAIN ENTRY POINT
+# ═══════════════════════════════════════════════════════════════════════════════
 
 async def autonomous_memory_update(
     user_msg:   str,
@@ -670,13 +1039,14 @@ async def autonomous_memory_update(
     username:   str = "unknown",
 ) -> None:
     """
-    Full pipeline — fire-and-forget after every conversation turn.
+    Fire-and-forget after every conversation turn.
 
-    Turn N:    classify + store/update/delete/relay
-    Turn 5n:   evolve — merge, upgrade, build insights
-    Turn 20n:  reflect — write timeline milestones, grow ARIA's story of you
+    Classification: fully local, zero Groq.
+    Evolution  (turn % 5  == 0): Groq preferred, local fallback.
+    Reflection (turn % 20 == 0): Groq preferred, local fallback.
     """
-    # ── Step 1: classify this turn ────────────────────────────────────────
+    known_users = [u for u in _get_known_users() if u != username.lower()]
+
     existing = await asyncio.to_thread(
         _get_relevant_facts_sync,
         f"{user_msg} {aria_reply}",
@@ -684,25 +1054,18 @@ async def autonomous_memory_update(
         30,
     )
 
-    known_users = [u for u in _get_known_users() if u != username.lower()]
-
-    ops = await process_memory(
-        user_msg, aria_reply, username, known_users, existing
+    ops = await process_memory_local(
+        user_msg, aria_reply, username, known_users, existing,
     )
 
     if ops:
         await run_memory_ops(ops, username, session_id)
 
-    # ── Step 2: get persistent turn count ────────────────────────────────
     from memory.memory import get_and_increment_turn
     turn_count = await asyncio.to_thread(get_and_increment_turn, username)
 
-    # ── Step 3: evolution every 5th turn ─────────────────────────────────
     asyncio.create_task(
         evolve_memory(user_msg, aria_reply, session_id, username, turn_count)
     )
-
-    # ── Step 4: reflection every 20th turn ───────────────────────────────
     asyncio.create_task(
-        reflect_on_user(user_msg, aria_reply, session_id, username, turn_count)
-    )
+        reflect_on_user(user_msg, aria_reply, session_id, username, turn_count))

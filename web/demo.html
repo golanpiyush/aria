@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ARIA — Demo</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: #0a0a0f;
+      color: #e0e0e0;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-start;
+    }
+
+    header {
+      width: 100%;
+      max-width: 760px;
+      padding: 32px 24px 16px;
+      text-align: center;
+    }
+
+    header h1 {
+      font-size: 2.2rem;
+      font-weight: 700;
+      letter-spacing: 0.18em;
+      color: #ffffff;
+    }
+
+    header p {
+      font-size: 0.85rem;
+      color: #666;
+      margin-top: 6px;
+      letter-spacing: 0.06em;
+    }
+
+    #chat {
+      flex: 1;
+      width: 100%;
+      max-width: 760px;
+      overflow-y: auto;
+      padding: 16px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .bubble {
+      max-width: 82%;
+      padding: 12px 16px;
+      border-radius: 12px;
+      font-size: 0.95rem;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .bubble.user {
+      align-self: flex-end;
+      background: #1a1a2e;
+      border: 1px solid #2a2a4a;
+      color: #c0c8ff;
+    }
+
+    .bubble.aria {
+      align-self: flex-start;
+      background: #111118;
+      border: 1px solid #222230;
+      color: #e8e8e8;
+    }
+
+    .bubble.aria.typing {
+      color: #555;
+      font-style: italic;
+    }
+
+    footer {
+      width: 100%;
+      max-width: 760px;
+      padding: 16px 24px 28px;
+    }
+
+    #input-row {
+      display: flex;
+      gap: 10px;
+    }
+
+    #msg {
+      flex: 1;
+      background: #111118;
+      border: 1px solid #2a2a3a;
+      border-radius: 8px;
+      color: #e0e0e0;
+      font-size: 0.95rem;
+      padding: 12px 16px;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+
+    #msg:focus { border-color: #4a4aaa; }
+
+    #send {
+      background: #1e1e4a;
+      border: 1px solid #3a3a7a;
+      border-radius: 8px;
+      color: #a0a8ff;
+      cursor: pointer;
+      font-size: 0.9rem;
+      padding: 12px 20px;
+      transition: background 0.2s;
+    }
+
+    #send:hover { background: #2a2a6a; }
+    #send:disabled { opacity: 0.4; cursor: default; }
+
+    #status-bar {
+      text-align: center;
+      font-size: 0.72rem;
+      color: #444;
+      margin-bottom: 10px;
+      letter-spacing: 0.05em;
+    }
+
+    ::-webkit-scrollbar { width: 4px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #2a2a3a; border-radius: 4px; }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>ARIA</h1>
+  <p>ADAPTIVE REASONING INTELLIGENCE ASSISTANT · SSTC BHILAI · AIML 4TH SEM</p>
+</header>
+
+<div id="chat"></div>
+
+<footer>
+  <div id="status-bar">READY</div>
+  <div id="input-row">
+    <input id="msg" type="text" placeholder="Ask ARIA anything..." autocomplete="off" />
+    <button id="send">Send</button>
+  </div>
+</footer>
+
+<script>
+  const chat   = document.getElementById("chat");
+  const input  = document.getElementById("msg");
+  const btn    = document.getElementById("send");
+  const status = document.getElementById("status-bar");
+
+  // Unique session per page load
+  const SESSION_ID = "demo_" + Math.random().toString(36).slice(2, 10);
+
+  function addBubble(text, who, id) {
+    const el = document.createElement("div");
+    el.className = `bubble ${who}`;
+    if (id) el.id = id;
+    el.textContent = text;
+    chat.appendChild(el);
+    chat.scrollTop = chat.scrollHeight;
+    return el;
+  }
+
+  async function send() {
+    const msg = input.value.trim();
+    if (!msg) return;
+
+    input.value = "";
+    btn.disabled = true;
+    status.textContent = "ARIA IS THINKING...";
+
+    addBubble(msg, "user");
+
+    const typingId = "typing_" + Date.now();
+    const typingEl = addBubble("...", "aria typing", typingId);
+
+    try {
+      const res = await fetch("/public/chat", {
+        method:  "POST",
+        headers: { "Content-Type": "application/json" },
+        body:    JSON.stringify({ message: msg, session_id: SESSION_ID })
+      });
+
+      const data = await res.json();
+      typingEl.remove();
+
+      if (data.response) {
+        addBubble(data.response, "aria");
+      } else {
+        addBubble("Something went wrong.", "aria");
+      }
+
+    } catch (e) {
+      typingEl.remove();
+      addBubble("Connection error — is ARIA running?", "aria");
+    }
+
+    btn.disabled = false;
+    status.textContent = "READY";
+    input.focus();
+  }
+
+  btn.addEventListener("click", send);
+  input.addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+  });
+
+  // Initial greeting check
+  window.addEventListener("load", () => input.focus());
+</script>
+
+</body>
+</html>

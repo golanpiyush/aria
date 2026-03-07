@@ -1,1 +1,1 @@
-from .debug_logger import log_thinking
+from utils.debug_logger import log_thinking

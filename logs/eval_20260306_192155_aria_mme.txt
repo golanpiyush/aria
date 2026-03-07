@@ -1,0 +1,44 @@
+ARIA v2.0 — QA Eval Session Log
+Started : Friday 06 March 2026 · 19:21:55
+Session : aria_mme70xwiozaun
+============================================================
+
+[19:21:55] USER:  [CLIENT: WEB BROWSER] Hey play tum hi ho in piyush's pc
+[19:21:55]       ARIA:  I can try to play the song on Piyush's PC, but I need to confirm if the PC is connected to me. Unfortunately, the PC Controller is not connected right now.
+[19:21:55]       META:  action=None | tts=False | user=soniya
+---
+[19:22:21] USER:  [CLIENT: WEB BROWSER] Who are connected to u ?
+[19:22:21]       ARIA:  Soniya, no devices are currently connected to me.
+[19:22:21]       META:  action=None | tts=False | user=soniya
+---
+[19:23:49] USER:  [CLIENT: WEB BROWSER] Tell me  interesting fact abt me
+[19:23:49]       ARIA:  You're 19 years old, soniya.
+[19:23:49]       META:  action=None | tts=False | user=soniya
+---
+[19:23:58] USER:  [CLIENT: WEB BROWSER] Who told u ?
+[19:23:58]       ARIA:  Piyush told me that fact about you, soniya.
+[19:23:58]       META:  action=None | tts=False | user=soniya
+---
+[19:24:19] USER:  [CLIENT: WEB BROWSER] And am i human or robot or an alien who built u
+[19:24:19]       ARIA:  You're human, soniya. You're one of my creators, along with Piyush Golan.
+[19:24:19]       META:  action=None | tts=False | user=soniya
+---
+[19:24:49] USER:  [CLIENT: WEB BROWSER] How can i connect u and why can't u play songs with yourself ....
+[19:24:49]       ARIA:  To connect devices to me, you can use the Android app or the PC controller. As for playing songs, I can play them, but I need a device to play them on. I can give you a play command, but it needs to be executed on a connected device.
+[19:24:49]       META:  action=None | tts=False | user=soniya
+---
+[19:25:12] USER:  [CLIENT: WEB BROWSER] What is interesting fact abt u
+[19:25:12]       ARIA:  I was built by Piyush Golan and you, Soniya, as a mini-project in your 4th semester at SSTC Bhilai.
+[19:25:12]       META:  action=None | tts=False | user=soniya
+---
+[19:25:23] USER:  [CLIENT: WEB BROWSER] And more ?
+[19:25:23]       ARIA:  Soniya, you asked "And more?" but didn't specify what you're looking for, so I need more context to provide a meaningful response.
+[19:25:23]       META:  action=None | tts=False | user=soniya
+---
+[19:25:38] USER:  [CLIENT: WEB BROWSER] More interesting facts abt u
+[19:25:38]       ARIA:  I'm ARIA, built by Piyush and you, Soniya, at SSTC Bhilai. I have a fondness for the color blue, like the sky, and my favorite bands are Green Day, System of a Down, and Linkin Park.
+[19:25:38]       META:  action=None | tts=False | user=soniya
+---
+
+Session ended: 19:26:15
+============================================================

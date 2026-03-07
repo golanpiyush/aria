@@ -1,0 +1,15 @@
+{
+  "smoking": {
+    "label": "Smoking / cigarettes",
+    "count": 1,
+    "daily_counts": {
+      "2026-03-07": 1
+    },
+    "examples": [
+      "i smoked 2 ciggrattes today"
+    ],
+    "first_seen": "2026-03-07",
+    "last_seen": "2026-03-07T12:08:44.407327+00:00",
+    "tier": "casual"
+  }
+}

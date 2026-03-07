@@ -1,0 +1,16 @@
+[
+  {
+    "habit_key": "smoking",
+    "label": "Smoking / cigarettes",
+    "tier": "casual",
+    "angle": "eyeroll",
+    "combo": null,
+    "count": 1,
+    "streak": 1,
+    "days_tracked": 0,
+    "queued_at": "2026-03-07T12:08:44.431357+00:00",
+    "delivered": true,
+    "direct_piyush": false,
+    "delivered_at": "2026-03-07T12:25:26.931361+00:00"
+  }
+]

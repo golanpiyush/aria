@@ -1,0 +1,17 @@
+ARIA v2.0 — QA Eval Session Log
+Started : Friday 06 March 2026 · 16:53:29
+Session : aria_mmesywybsfk9u
+============================================================
+
+[16:53:29] USER:  [CLIENT: WEB BROWSER] hii
+[16:53:29]       ARIA:  Hey, Soniya. Oh — Piyush asked ARIA to make a call. Do you want to receive a call?
+[16:53:29]       META:  action=None | tts=False | user=soniya
+---
+[16:53:53] USER:  [CLIENT: WEB BROWSER] who are connected to u?
+[16:53:53]       ARIA:  soniya, your phone isn't connected to me, but my PC controller is connected.
+[16:53:53]       META:  action=None | tts=False | user=soniya
+---
+[16:54:27] USER:  [CLIENT: WEB BROWSER] play cry for me in my pc
+[16:54:27]       ARIA:  I'll play Cry for Me on your PC.
+[16:54:27]       META:  action=None | tts=False | user=soniya
+---
